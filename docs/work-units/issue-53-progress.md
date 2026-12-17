@@ -8,3 +8,6 @@
 Planreview: docs/reviews/plan-review-20261217-004237.md; P1/P2 accepted and amended/re-reviewed. Next accepted-plan commit then S1.
 
 S1 reviewed and local tests passed. Artifact issue-53-s1.md, code-review-20261217-005240.md. Next S2 red tests and atomic publication implementation.
+
+## 2026-12-17 S2 accepted
+Atomic publication and source read boundary implemented; see issue-53-s2.md and code-review-20261217-010842.md. Next gate: S3 implementation. Latest merged main checks passed on GitHub49993718877 and Sungrow472387226, both head3a4772a.

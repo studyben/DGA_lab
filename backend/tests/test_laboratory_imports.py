@@ -398,7 +398,7 @@ def test_storage_failures_keep_retry_metadata_and_do_not_audit_corrupt_download_
     engine.dispose()
 
 
-def test_current_authority_covers_every_staging_read_and_write_without_changing_analyst_policy(database_url):
+def test_current_authority_covers_every_staging_read_and_write_with_open_only_analyst(database_url):
     import pytest
     from tests.identity_seed import seed_legacy_user
     from tests.test_sample_reception import INITIAL_PASSWORD, CHANGED_PASSWORD
@@ -409,7 +409,7 @@ def test_current_authority_covers_every_staging_read_and_write_without_changing_
     user_id=seed_legacy_user(database_url,'receipt-analyst','Analyst',INITIAL_PASSWORD,['analyst'])
     login=identity.login('receipt-analyst',INITIAL_PASSWORD)
     actor=identity.change_password(login.token,INITIAL_PASSWORD,CHANGED_PASSWORD).actor
-    assert 'laboratory.finalize' in actor.permissions
+    assert 'laboratory.finalize' not in actor.permissions
     key=str(uuid4())
     batch=imports.create(actor,idempotency_key=key,input_format='XLSX',purpose='DAILY')['batch']
     upload=dict(role='WORKBOOK',filename='data.xlsx',

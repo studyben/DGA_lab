@@ -407,12 +407,14 @@ class LaboratoryWorkbench:
         with self._engine.begin() as connection:
             sample_id = self._editable_sample(connection, self._barcode(barcode_value))
             existing = connection.execute(
-                text("""SELECT selected_for_report FROM laboratory_tests
+                text("""SELECT selected_for_report,source_evidence FROM laboratory_tests
                 WHERE id=:id AND oil_sample_id=:sample AND record_status='ACTIVE' FOR UPDATE"""),
                 {'id': test_id, 'sample': sample_id},
             ).mappings().first()
             if not existing:
                 raise LaboratoryError('test_not_found', 404)
+            if existing['source_evidence'] is not None:
+                raise LaboratoryError('import_source_requires_review', 409)
             changed = connection.execute(
                 text("""UPDATE laboratory_tests SET record_status='REMOVED',removal_reason=:reason,
                 selected_for_report=FALSE,
@@ -647,9 +649,11 @@ class LaboratoryWorkbench:
         with self._engine.begin() as connection:
             sample_id = self._editable_sample(connection, barcode)
             row = connection.execute(
-                text('SELECT identity_status,site_name,equipment_serial FROM oil_samples WHERE id=:id'),
+                text('SELECT identity_status,site_name,equipment_serial,capture_channel FROM oil_samples WHERE id=:id'),
                 {'id': sample_id},
             ).mappings().one()
+            if row['capture_channel'] == 'BULK':
+                raise LaboratoryError('import_source_requires_review', 409)
             if row['identity_status'] == 'ASSOCIATED' and (
                 site != row['site_name'] or serial != row['equipment_serial']
             ):
