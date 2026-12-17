@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 from dga.assets.public import AssetDirectory
 from dga.laboratory.public import (LaboratoryImports, LaboratoryReports, LaboratoryOperations,
@@ -49,9 +49,24 @@ def test_0034_preserves_0033_facts_pdf_and_all_formal_public_queries(database_ur
     method=LaboratoryConfiguration(engine).create_method(actor,MethodVersionInput(test_type='MOISTURE',
         display_name='Explicit isolated staging method',version_label='non-effects-'+uuid4().hex[:10],
         fields=[dict(code='MOISTURE',display_name='Synthetic field',unit_code='TEST-UNIT',display_decimal_places=6)]))
-    before=observations()
-    assert sha256(before['pdf']).hexdigest()==case['pdf_sha256']
+    # Capture retained historical payloads before running current readers. Current
+    # application code requires current migrations; old schemas are fixture setup only.
+    with engine.connect() as c:
+        retained_sample=dict(c.execute(text('SELECT * FROM oil_samples WHERE id=:id'),
+            {'id': UUID(case['sample_id'])}).mappings().one())
+    retained_facts=bench.get_current_finalization(actor,case['barcode'])
+    retained_pdf=reports.read_report_file(actor,case['barcode']).content
     command.upgrade(Config('alembic.ini'),'head')
+    with engine.connect() as c:
+        upgraded=dict(c.execute(text('SELECT * FROM oil_samples WHERE id=:id'),
+            {'id': UUID(case['sample_id'])}).mappings().one())
+    assert all(upgraded[key]==value for key,value in retained_sample.items())
+    before=observations()
+    assert before['facts']==retained_facts and before['pdf']==retained_pdf
+    assert sha256(before['pdf']).hexdigest()==case['pdf_sha256']
+    assert before['sample'].capture_channel=='MANUAL'
+    assert before['sample'].purpose=='DAILY' and before['sample'].physical_received
+
     imports=LaboratoryImports(engine,files)
     candidate=imports.source_labs(actor,exact_name='Receipt source')
     batch=imports.create(actor,idempotency_key=str(uuid4()),input_format='CSV_PAIR',purpose='HISTORICAL',

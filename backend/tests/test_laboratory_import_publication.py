@@ -358,3 +358,20 @@ def test_imported_finalization_enters_public_alarm_and_withdrawal_invalidates_so
     assert detail['state']=='UNACKNOWLEDGED'
     assert detail['trigger_currently_finalized'] is False
     engine.dispose()
+
+
+def test_permission_revocation_after_preview_rejects_stale_actor(database_url):
+    from tests.identity_seed import seed_legacy_user
+    from dga.shared.auth.public import IdentityError
+    state,rows=prepared(database_url)
+    engine,identity,admin,imports,_,batch,*_=state
+    user=seed_legacy_user(database_url,'publication-revoked','Publication author','Synthetic publication password 53!', ['lab_admin'])
+    login=identity.login('publication-revoked','Synthetic publication password 53!')
+    author=identity.change_password(login.token,'Synthetic publication password 53!','Changed publication password 53!').actor
+    review=preview(imports,author,batch,rows,'FINALIZE')
+    identity.change_roles(admin,user,add=['field_engineer'],remove=['lab_admin'],expected_revision=0)
+    with pytest.raises(IdentityError):publish(imports,author,batch,review)
+    metrics=LaboratoryOperations(engine,SampleRegistry(engine,AssetDirectory(engine),AuditTrail()),AssetDirectory(engine),AuditTrail()).dashboard(admin)['metrics']
+    assert metrics['samples_created_total']==0
+    assert preview(imports,admin,batch,rows)['counts']['new_samples']==1
+    engine.dispose()

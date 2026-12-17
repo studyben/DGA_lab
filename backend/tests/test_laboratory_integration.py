@@ -36,15 +36,29 @@ def test_populated_main_upgrade_preserves_assets_samples_imports_and_enables_rep
         imports.validate_next()
         published = imports.publish(actor, batch['id'], validation_revision=1)
         registry = SampleRegistry(engine, AssetDirectory(engine), AuditTrail())
-        sample = registry.receive(actor, ReceiveSample(
-            sampled_at=datetime(2025, 6, 1, 12, tzinfo=timezone.utc),
-            received_at=datetime(2025, 6, 2, 12, tzinfo=timezone.utc),
-            site_name='ignored', equipment_serial='ignored', notes='preserve', container_count=2,
-            identity_status=SampleIdentityStatus.ASSOCIATED, formal_asset_id=TRANSFORMER_ID,
-        ))
+        # Historical receive writes are unchanged. Capture its barcode before the
+        # new reader requires 0035 columns; assertions use current public reads after upgrade.
+        with monkeypatch.context() as historical:
+            historical.setattr(registry, 'find_by_barcode', lambda actor, barcode: barcode)
+            barcode = registry.receive(actor, ReceiveSample(
+                sampled_at=datetime(2025, 6, 1, 12, tzinfo=timezone.utc),
+                received_at=datetime(2025, 6, 2, 12, tzinfo=timezone.utc),
+                site_name='ignored', equipment_serial='ignored', notes='preserve', container_count=2,
+                identity_status=SampleIdentityStatus.ASSOCIATED, formal_asset_id=TRANSFORMER_ID,
+            ))
+        with engine.connect() as c:
+            retained=dict(c.execute(text('SELECT * FROM oil_samples WHERE barcode_value=:barcode'),
+                {'barcode': barcode}).mappings().one())
         directory = AssetDirectory(engine)
         asset_before = directory.equipment_detail(actor, TRANSFORMER_ID)
         command.upgrade(config, 'head')
+        sample=registry.find_by_barcode(actor,barcode)
+        with engine.connect() as c:
+            upgraded=dict(c.execute(text('SELECT * FROM oil_samples WHERE barcode_value=:barcode'),
+                {'barcode': barcode}).mappings().one())
+        assert all(upgraded[key]==value for key,value in retained.items())
+        assert sample.capture_channel=='MANUAL' and sample.purpose=='DAILY'
+        assert sample.physical_received and len(sample.containers)==2
         old_audit = IdentityService(engine).audit_events(actor)
         assert old_audit and all(event['details'] == {} for event in old_audit)
         assert registry.find_by_barcode(actor, sample.barcode_value) == sample

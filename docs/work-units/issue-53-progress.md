@@ -14,3 +14,6 @@ Atomic publication and source read boundary implemented; see issue-53-s2.md and 
 
 ## S3 accepted
 See issue-53-s3.md and code-review-20261217-011931.md. Publication browser flow passed; next gate: aggregate deepreview. Full backend execution still pending and not claimed successful yet.
+
+## Aggregate deepreview
+Artifact docs/reviews/code-review-20261217-012706.md. All substantive implementation findings fixed; historical fixtures adapted with retention assertions. Final affected regression59passed/10provider-skipped; full native initial809passed/46skipped plus failed cases rerun. Next: accepted deepreview commit then draft PR/hosted verification. Original worktree and acceptance data retained.
