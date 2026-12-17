@@ -220,7 +220,7 @@ def test_unlinked_instrument_is_explicit_in_saved_and_report_evidence(workbench_
     assert escapePDF('未关联仪器，未评估'.encode('utf-16-be')).encode('ascii') in content
 
 
-@pytest.mark.parametrize('database_url', ['0024_alarm_observation'], indirect=True)
+@pytest.mark.parametrize('database_url', ['head'], indirect=True)
 def test_downgrade_refuses_to_erase_saved_quality_evidence(workbench_context):
     from alembic import command
     from alembic.config import Config
@@ -231,5 +231,11 @@ def test_downgrade_refuses_to_erase_saved_quality_evidence(workbench_context):
     bench.add_test(actor, sample.barcode_value, _moisture(method['id'], value='8.50'))
     before = bench.load(actor, sample.barcode_value)
     with pytest.raises(DBAPIError, match='Retained quality evidence'):
-        command.downgrade(Config('alembic.ini'), '0016_lab_configuration')
+        # Exercise this historical guard directly: newer OIDC migrations deliberately
+        # forbid traversing back to it. The exception must roll back the transaction.
+        from importlib import import_module
+        from alembic.operations import Operations
+        from alembic.migration import MigrationContext
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            import_module('migrations.versions.0017_lab_instruments').downgrade()
     assert bench.load(actor, sample.barcode_value) == before

@@ -1,4 +1,4 @@
-"""Laboratory-owned private original staging; never calls formal sample/test writes."""
+"""Laboratory public import boundary: private staging and explicitly reviewed publication."""
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -33,6 +33,7 @@ class ImportAction(StrEnum):
     QUEUED = 'LAB_IMPORT_VALIDATION_QUEUED'
     COMPLETED = 'LAB_IMPORT_VALIDATION_COMPLETED'
     FAILED = 'LAB_IMPORT_VALIDATION_FAILED'
+    PUBLISHED = 'LAB_IMPORT_PUBLISHED'
 
 
 class LaboratoryImports:
@@ -140,11 +141,11 @@ class LaboratoryImports:
         normal command and this rejection have distinct digest namespaces.
         """
         require_permission(actor, 'laboratory.write')
-        if action not in ('CREATE', 'REVISE', 'VALIDATE') or not isinstance(request, dict):
+        if action not in ('CREATE', 'REVISE', 'VALIDATE', 'PUBLISH') or not isinstance(request, dict):
             fail('invalid_import_input')
-        from .import_contracts import ReviseImport, ValidationInput
+        from .import_contracts import ReviseImport, ValidationInput, PublishImport
         try:
-            {'CREATE':CreateImport,'REVISE':ReviseImport,'VALIDATE':ValidationInput}[action].model_validate(request)
+            {'CREATE':CreateImport,'REVISE':ReviseImport,'VALIDATE':ValidationInput,'PUBLISH':PublishImport}[action].model_validate(request)
         except ValidationError:
             pass
         else:
@@ -165,7 +166,7 @@ class LaboratoryImports:
                 rejected = dict(code='invalid_import_input', status=422, details=None)
                 operation_id = self._complete(c, actor, key, action, payload, fingerprint, None,
                                               rejected, state='REJECTED')
-                self.audit.append(c, actor, {'CREATE':ImportAction.CREATE,'REVISE':ImportAction.REVISE,'VALIDATE':ImportAction.QUEUED}[action],
+                self.audit.append(c, actor, {'CREATE':ImportAction.CREATE,'REVISE':ImportAction.REVISE,'VALIDATE':ImportAction.QUEUED,'PUBLISH':ImportAction.PUBLISHED}[action],
                                   entity_id=operation_id, result='FAILURE',
                                   details=dict(code='invalid_import_input', rejection_contract=1))
         # Only a known committed rejection (and still-current actor) is returned.
@@ -385,7 +386,7 @@ class LaboratoryImports:
 
 
     def revise(self, actor, batch_id, *, idempotency_key, **values):
-        from .import_contracts import ReviseImport, ValidationInput
+        from .import_contracts import ReviseImport, ValidationInput, PublishImport
         require_permission(actor, 'laboratory.write')
         batch_id = self._uuid(batch_id)
         try:
@@ -528,3 +529,19 @@ class LaboratoryImports:
 
 
 
+
+    def publication_preview(self, actor, batch_id, **values):
+        from .import_publication import Publication
+        return Publication(self).preview(actor, batch_id, **values)
+
+    def publish(self, actor, batch_id, **values):
+        from .import_publication import Publication
+        return Publication(self).publish(actor, batch_id, **values)
+
+    def published_sources(self, actor, barcode):
+        from .import_source_read import PublishedSources
+        return PublishedSources(self).sources(actor, barcode)
+
+    def published_original(self, actor, barcode, file_id):
+        from .import_source_read import PublishedSources
+        return PublishedSources(self).original(actor, barcode, file_id)

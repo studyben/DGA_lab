@@ -1,0 +1,49 @@
+# Issue #53 — complete-time laboratory import publication
+
+## Goal confirmation and baseline
+User authorized continuation of #53 after sequential merges #65/#66/#67 on 2026-12-17. Scope is the already-approved BI-06 in issue53/parent47, no new interview required. Base main 3a4772a39f2d155e200bd3fef55e67229677500b, synchronized to both hosts. #50–52 closed. Branch codex/issue-53-lab-import-publish. Original #49 dirty notes/outputs, all other worktrees and acceptance databases are retained.
+
+Success: confirmed complete-time complete-sample collections become OPEN or explicitly FINALIZED, atomically, with provenance, source responsibility, duplicate protection and correct KPI/analysis visibility. No PDF upload, DATE-only write, unverified historical context exception, automatic correction or later tickets.
+
+## Direct evidence / decisions
+- LaboratoryImports only stages rows (imports.py/import_jobs.py/import_preview.py); existing revision, actor-private intent and immutable originals are reused.
+- SampleRegistry.receive creates bottles and assumes received_at; it must remain strict for ordinary reception. Bulk materialization gets a separate module-internal writer.
+- Workbench.finalize owns a transaction. Extract its transaction body as laboratory-internal helper and reuse from ordinary finalization and bulk writer; no loop of committing public commands.
+- AssetDirectory.lock_sampling_context/resolve_sampling_context accept the caller transaction. Acquire graph before configuration and target samples. Do not query asset tables from laboratory.
+- _save_quality currently maps actor as analyst and local instrument checks. Imported source evidence stays separate, missing analyst is NULL and QA is NOT_RUN unless supplied through existing structured QA operation; no fabricated PASS or local calibration.
+- Analyst currently has laboratory.finalize (policy.py and role_permissions). Approved BI-06 explicitly requires analyst OPEN only. Add forward migration removing this grant, retain admin grants and audit identities, align policy/tests/docs. Historical actors/records unchanged.
+- Dashboard counts all created samples/tests. Add immutable purpose/capture/source metadata; exclude HISTORICAL from today's metrics, count all formal samples in total.
+
+## Contract / schema
+Append migration0035. oil_samples gains capture_channel (MANUAL/BULK), purpose (DAILY/HISTORICAL), physical_received, immutable import_provenance; received_at nullable only when explicit BULK without physical receipt. Existing records get MANUAL/DAILY/physical true; no unsupported historical reclassification. laboratory_tests gains source_evidence and nullable analyst_user_id for source statements. Source mapping table unique(source_lab_id,external_sample_id), content digest, formal sample id; test mapping unique(source_lab_id,external_sample_id,external_test_id). Batch outcome links each original row to formal IDs without replacing immutable originals. No destructive downgrade once imported evidence exists.
+
+Public LaboratoryImports adds publication_preview(actor,batch_id,expected_revision,sample_row_ids,target) and publish(actor,batch_id,idempotency_key,expected_revision,sample_row_ids,target,preview_digest,acknowledged_warning_ids). Target OPEN or FINALIZE. Strict maximum500 complete samples, no duplicate IDs; no partial tests selected. Preview returns per-sample blockers/warnings, canonical digest covering batch/job/files/current catalog/asset snapshot/target revision and chosen complete rows, current formal mappings, counts and target effects. Current authorized user only; HTTP mutations retain Origin/CSRF. Publish revalidates under locks and rejects digest drift. Existing operation query returns frozen success or durable rejection, never relabel uncertain commit as failure.
+
+Stable source mapping uses source laboratory UUID, case-sensitive external IDs; semantic sample/test digest ignores source_note-only differences but retains all evidence links. Exact existing content skips, OPEN-to-FINALIZE uses mapped target and revision, differing/new tests on mapped targets block correction. Existing finalized unchanged targets skip; never auto-withdraw or overwrite. Source locks sorted before target locks; original bytes/hash checked before transaction and file manifest rechecked inside. Whole selected collection + mapping + adopted flags + facts + audit + operation completion commits together, savepoint rolls back business writes before durable rejection. Unknown commit leaves retry with original intent.
+
+Fresh revalidation reuses source validation functions and configured numeric/qualifier/attachment checks, then enforces INSTANT, verified asset context, supported sampling context consistent with resolved asset, no declared PDF and applicable attachment requirements. Single test per type adopts automatically; retests require exactly one explicit chosen result. QA warnings carry stable preview identities; materialized quality warning codes are acknowledged only via corresponding explicitly confirmed source warnings. Config/context changes require preview again. Third-party bulk stays NO_REQUEST on later workbench finalization as well, cannot bypass system-summary deferral by OPEN import.
+
+Read contracts expose provenance to workbench/ledger and frozen facts, with null receipt and external analyst handled explicitly. Source download stays private through laboratory facade, provenance links never expose storage keys. Method grouping and healthy/alarm semantics remain existing public consumers.
+
+## Slices / sequencing
+S1 — formal data compatibility: migration, immutable provenance, source analyst/receipt nullability, transaction helper for finalization, source-aware PDF policy, role alignment and KPIs. Allowed laboratory/shared-auth/migrations and directly affected UI/read types, docs/tests. Red/green public reception/workbench/operations tests; old manual flow unchanged. No bulk publisher yet.
+S2 — atomic publication: strict commands, planner/revalidation, source mappings, transaction writer, persistent operation recovery, transport endpoints. Allowed laboratory import internals and small public asset protocol additions only if required by existing connection contract. Tests through LaboratoryImports real PostgreSQL for both targets, full collection rollback, stale catalog/asset/sample, duplicate/retest conflict, concurrent same source and key, unknown commit replay, permission removal and analysis visibility.
+S3 — user path: complete-sample selection across pages, explicit target and count/locking/analysis confirmation, warning checklist, exact intent persistence/query/retry, links to formal records/source evidence, Chinese error feedback; preserve all staging/review workflows. Frontend import panel/API/types + workbench/ledger, critical browser tests. Full affected regression and whole backend/build/browser checks where available.
+Each slice requires deepreview, adjudication and scoped accepted commit. Aggregate deepreview then draft PR/review per Gateflow. No merge of #53 or later issue.
+
+## Validation / environment
+Use fresh owned .cache/issue53-tests PostgreSQL datadir and test-db/dga_test at port18553, read-only existing PostgreSQL17/Python binaries. Never reuse retained acceptance databases. Native wrapper PGHOSTADDR127.0.0.1 preserves repository test safety guard. Docker unavailable initially; native true-Postgres tests are valid, configured provider checks remain required hosted CI. Frontend npm ci/build and Playwright critical path in isolated runtime. Architecture test checks public dependencies. Test source methods/thresholds synthetic only.
+Migration upgrade on empty and0034 database; legacy records/facts/PDF bytes remain. Test receipt variants, Chicago day boundary, HISTORICAL omission, source missing values, both targets, two types/retest, rollback on last sample/fact/audit, exact retry vs altered intent, changed target preview, revoked permissions and CSRF. Review tests must assert behavior through public interfaces, not mirror SQL schema.
+
+## Risks / ownership
+#54 PDF sources, #55 summary requests, #56 advanced context, #57–58 DATE precision, #59 advanced correction, #60 cancellation/recovery governance, #61 broad capacity remain deferred to respective approved issues. Basic atomicity/idempotence/current authorization is mandatory now. Real Okta/Azure remains existing IT/deployment ownership, no simulated acceptance claim. Sources with missing methods/time/context remain staged. No new service, credentials or science constants.
+
+## Why this design
+Reuse existing facade/jobs/FileStore/facts and transaction-capable domain internals. No universal importer, new broker, separate service, redundant report pipeline or guessed scientific conversion. Components split by actual publication/read responsibilities; no cross-module table access.
+
+## Current gate
+Plan ready for planreview. Remaining work is implementation, review and draft PR; no implementation validation claimed yet. Report final changes, evidence, owned residuals and PR status truthfully.
+
+## Plan review amendments
+P1 accepted: facts schema3 is required for imported source/nullable receipt/analyst; legacy v1/v2 decoders stay strict. Introduce validated source-aware measurement projection; never cast v3 to strict legacy. Snapshot provenance and full source evidence. Legacy facts/PDF bytes unchanged. Report UI for imported source explicitly remains unrequested, including later workbench finalization.
+P2 accepted: target concurrency digest covers whole current sample, current active tests/results/selection/quality/attachments plus token/source mappings. operations_revision alone is insufficient. Acquire fixed-order target locks and revalidate complete digest before materialization/finalize; competing test updates already lock sample. No stale source changes silently skipped.

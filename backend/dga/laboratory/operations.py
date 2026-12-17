@@ -125,7 +125,7 @@ class LaboratoryOperations:
             containers = [dict(r) for r in c.execute(text('SELECT id,container_number,ordinal,status,revision FROM sample_containers WHERE oil_sample_id=:id ORDER BY ordinal'),{'id':row['id']}).mappings()]
             history = [dict(r) for r in c.execute(text('SELECT id,container_id,action_code,reason,actor_id,occurred_at,before_value,after_value FROM laboratory_operation_events WHERE oil_sample_id=:id ORDER BY occurred_at,id'),{'id':row['id']}).mappings()]
             sample = OilSample(
-                **{key:row[key] for key in ('id','sample_number','barcode_value','sampled_at','received_at','site_name','equipment_serial','notes','formal_asset_id','created_at')},
+                **{key:row[key] for key in ('id','sample_number','barcode_value','sampled_at','received_at','site_name','equipment_serial','notes','formal_asset_id','created_at','capture_channel','purpose','physical_received','import_provenance')},
                 identity_status=SampleIdentityStatus(row['identity_status']),asset_snapshot=_decode_snapshot(row['asset_snapshot']),
                 containers=tuple(SampleContainer(r['id'],r['container_number'],r['ordinal']) for r in containers),
             )
@@ -199,8 +199,8 @@ class LaboratoryOperations:
             metrics = c.execute(text("""SELECT
                 (SELECT count(*) FROM oil_samples s WHERE s.testing_status='OPEN' AND EXISTS
                     (SELECT 1 FROM laboratory_tests t WHERE t.oil_sample_id=s.id AND t.record_status='ACTIVE')) AS detecting_samples,
-                (SELECT count(*) FROM laboratory_tests WHERE created_at>=:start AND created_at<:end) AS tests_created_today,
-                count(*) FILTER (WHERE created_at>=:start AND created_at<:end) AS samples_created_today,
+                (SELECT count(*) FROM laboratory_tests t JOIN oil_samples s ON s.id=t.oil_sample_id WHERE t.created_at>=:start AND t.created_at<:end AND s.purpose='DAILY') AS tests_created_today,
+                count(*) FILTER (WHERE created_at>=:start AND created_at<:end AND purpose='DAILY') AS samples_created_today,
                 count(*) AS samples_created_total FROM oil_samples"""), dict(start=start, end=end)).mappings().one()
             recent = c.execute(text(SAMPLE_VIEW + 'SELECT id,barcode_value,site_name,equipment_serial,state,created_at FROM samples ORDER BY created_at DESC,id DESC LIMIT 5')).mappings().all()
         return dict(metrics=dict(metrics), recent_samples=[dict(r) for r in recent], business_date=day.isoformat(), timezone=BUSINESS_ZONE.key, as_of=now)
@@ -229,7 +229,7 @@ class LaboratoryOperations:
         with self._engine.connect().execution_options(isolation_level='REPEATABLE READ') as c:
             total = c.execute(text(SAMPLE_VIEW + 'SELECT count(*)' + predicate), params).scalar_one()
             rows = c.execute(text(SAMPLE_VIEW + '''SELECT id,barcode_value,sample_number,site_name,
-                equipment_serial,state,created_at,received_at,sampled_at,
+                equipment_serial,state,created_at,received_at,sampled_at,capture_channel,purpose,physical_received,import_provenance,
                 ARRAY(SELECT DISTINCT test_type FROM laboratory_tests t WHERE t.oil_sample_id=s.id
                   AND t.record_status='ACTIVE' ORDER BY test_type) AS test_types''' + predicate +
                 f' ORDER BY {query.sort} {query.direction},id {query.direction} LIMIT :page_size OFFSET :offset'), params).mappings().all()

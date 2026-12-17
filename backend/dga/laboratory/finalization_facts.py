@@ -174,6 +174,60 @@ class _Native(BaseModel):
         return self
 
 
+class _BulkSample(_NativeSample):
+    received_at: AwareDatetime | None
+    physical_received: bool
+    import_provenance: dict
+
+    @model_validator(mode='after')
+    def source_receipt(self):
+        if self.physical_received != (self.received_at is not None):
+            raise ValueError('invalid physical receipt')
+        evidence = self.import_provenance
+        if evidence.get('purpose') not in ('DAILY', 'HISTORICAL') or evidence.get('source_kind') not in ('IN_HOUSE', 'THIRD_PARTY'):
+            raise ValueError('invalid imported source')
+        UUID(evidence['source_lab_id'])
+        if not evidence.get('external_sample_id'):
+            raise ValueError('missing external sample identity')
+        return self
+
+
+class _BulkActive(_Active):
+    result_origin: Literal['LOCAL_LAB', 'EXTERNAL_LAB']
+    analyst_user_id: UUID | None
+    source_evidence: dict | None
+
+    @model_validator(mode='after')
+    def responsibility(self):
+        if self.analyst_user_id is None and self.source_evidence is None:
+            raise ValueError('missing source responsibility')
+        return self
+
+
+class _Bulk(_Native):
+    schema_version: Literal[3]
+    sample: _BulkSample
+    active_tests: tuple[_BulkActive, ...] = Field(min_length=1)
+
+
+class _MeasurementSample(BaseModel):
+    barcode: str
+    sampled_at: AwareDatetime
+    site_name: str
+    equipment_serial: str
+    asset_snapshot: dict | None
+
+
+class _MeasurementTest(_Test):
+    result_origin: Literal['LOCAL_LAB', 'EXTERNAL_LAB']
+
+
+class _MeasurementProjection(BaseModel):
+    sample: _MeasurementSample
+    selected_results: tuple[_MeasurementTest, ...]
+    acknowledged_warning_codes: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class DecodedFinalization:
     """An immutable serialized value; each projection gets its own JSON value."""
@@ -186,7 +240,7 @@ class DecodedFinalization:
 
     def view(self):
         data = self.snapshot
-        native = self.schema_version == 2
+        native = self.schema_version in (2, 3)
         adopted = data['adopted_test_ids'] if native else [r['test_id'] for r in data['selected_results']]
         return FinalizationFactsView(
             'AVAILABLE', token=UUID(data['finalization']['token']), schema_version=self.schema_version,
@@ -197,9 +251,17 @@ class DecodedFinalization:
         )
 
     def measurement_snapshot(self):
+        if self.schema_version == 3:
+            data = self.snapshot
+            tests = {r['test_id']: r for r in data['active_tests']}
+            return _MeasurementProjection.model_validate(dict(sample=data['sample'],
+                selected_results=[tests[i] for i in data['adopted_test_ids']],
+                acknowledged_warning_codes=data['acknowledged_warning_codes']))
         return _Legacy.model_validate(self.to_report_snapshot())
 
     def to_report_snapshot(self):
+        if self.schema_version == 3:
+            raise LaboratoryError('import_summary_not_supported', 409)
         data = self.snapshot
         if self.schema_version == 1:
             return data
@@ -223,7 +285,7 @@ class FinalizationFacts:
         active = []
         for row in rows:
             item = self._selected_result(connection, row)
-            item.update(analyst_user_id=str(row['analyst_user_id']),
+            item.update(analyst_user_id=str(row['analyst_user_id']) if row['analyst_user_id'] else None,
                         instrument_id=str(row['instrument_id']) if row['instrument_id'] else None,
                         selected_for_report=row['selected_for_report'], created_at=self._json_value(row['created_at']),
                         updated_at=self._json_value(row['updated_at']))
@@ -231,6 +293,9 @@ class FinalizationFacts:
                 FROM laboratory_test_attachments a JOIN stored_objects o ON o.id=a.stored_object_id
                 WHERE a.test_id=:test ORDER BY o.created_at,o.id"""), {'test': row['id']}).mappings().all()
             item['attachments'] = [self._json_value(dict(a)) for a in attachments]
+            if sample['capture_channel'] == 'BULK':
+                item['source_evidence'] = row['source_evidence']
+                item['result_origin'] = 'EXTERNAL_LAB' if row['source_evidence'] is not None and sample['import_provenance']['source_kind']=='THIRD_PARTY' else 'LOCAL_LAB'
             active.append(item)
         adopted = sorted((r for r in active if r['selected_for_report']),
                          key=lambda r: (r['test_type'], r['created_at'], r['test_id']))
@@ -246,13 +311,20 @@ class FinalizationFacts:
                               finalized_by_user_id=str(actor.user_id), finalized_by_display_name=actor.display_name),
             read_metadata=dict(result_origin=None, sampled_at_precision=None, measured_at_precision=None,
                                sampling_context_verification=None))
-        header = dict(oil_sample_id=sample_id, finalization_token=token, snapshot_schema_version=2,
+        version = 3 if sample['capture_channel'] == 'BULK' else 2
+        if version == 3:
+            payload['schema_version'] = 3
+            payload['sample'].update(physical_received=sample['physical_received'],
+                                     import_provenance=sample['import_provenance'])
+            payload['read_metadata'] = dict(result_origin='EXTERNAL_LAB' if sample['import_provenance']['source_kind']=='THIRD_PARTY' else 'LOCAL_LAB',
+                sampled_at_precision='INSTANT', measured_at_precision='INSTANT', sampling_context_verification='VERIFIED')
+        header = dict(oil_sample_id=sample_id, finalization_token=token, snapshot_schema_version=version,
                       physical_asset_id=sample['formal_asset_id'], sampled_at=sample['sampled_at'], fact_snapshot=payload)
         decoded = self.decode(header)
         connection.execute(text("""INSERT INTO laboratory_finalization_facts
             (oil_sample_id,finalization_token,snapshot_schema_version,physical_asset_id,sampled_at,fact_snapshot)
-            VALUES (:sample,:token,2,:asset,:sampled,CAST(:payload AS jsonb))"""),
-            dict(sample=sample_id, token=token, asset=sample['formal_asset_id'], sampled=sample['sampled_at'],
+            VALUES (:sample,:token,:version,:asset,:sampled,CAST(:payload AS jsonb))"""),
+            dict(sample=sample_id, token=token, version=version, asset=sample['formal_asset_id'], sampled=sample['sampled_at'],
                  payload=decoded.serialized))
         return decoded
 
@@ -261,7 +333,7 @@ class FinalizationFacts:
         try:
             payload = row['fact_snapshot']
             version = row['snapshot_schema_version']
-            model = _Legacy.model_validate(payload) if version == 1 else _Native.model_validate(payload) if version == 2 else None
+            model = _Legacy.model_validate(payload) if version == 1 else _Native.model_validate(payload) if version == 2 else _Bulk.model_validate(payload) if version == 3 else None
             if model is None or model.finalization.token != row['finalization_token']:
                 raise ValueError('invalid fact version/token')
             if model.sample.sampled_at != row['sampled_at'] or row['physical_asset_id'] is None:
@@ -273,7 +345,7 @@ class FinalizationFacts:
                     raise ValueError('invalid asset snapshot identity type')
                 if UUID(asset_id) != row['physical_asset_id']:
                     raise ValueError('asset snapshot mismatch')
-            if version == 2 and (model.sample.oil_sample_id != row['oil_sample_id'] or model.sample.formal_asset_id != row['physical_asset_id']):
+            if version in (2, 3) and (model.sample.oil_sample_id != row['oil_sample_id'] or model.sample.formal_asset_id != row['physical_asset_id']):
                 raise ValueError('native identity mismatch')
             return DecodedFinalization(version, json.dumps(payload, ensure_ascii=False, allow_nan=False))
         except (KeyError, ValueError, TypeError, ArithmeticError) as error:

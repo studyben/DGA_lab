@@ -493,9 +493,12 @@ def test_finalized_data_survives_0006_downgrade_and_reupgrade_as_open(database_u
     # Real pre-quality storage then real upgrade; never erase quality evidence.
     command.upgrade(Config('alembic.ini'), '0024_alarm_observation')
     workbench = make_workbench(engine, store)
-    sample = SampleRegistry(engine, AssetDirectory(engine), AuditTrail()).find_by_barcode(actor, case['barcode'])
+    # Use actual legacy storage before upgrade, not current readers on an obsolete schema.
+    sample_id = UUID(case['sample_id'])
     record_id = UUID(case['selected_test_ids'][0])
-    assert workbench.load(actor, sample.barcode_value).testing_status == TestingStatus.FINALIZED
+    with engine.connect() as connection:
+        assert connection.execute(text('SELECT testing_status FROM oil_samples WHERE id=:id'),
+                                  {'id': sample_id}).scalar_one() == 'FINALIZED'
 
     config = Config('alembic.ini')
     # Retained data from the actual old producer, not the post0033 writer on0024.
@@ -504,11 +507,11 @@ def test_finalized_data_survives_0006_downgrade_and_reupgrade_as_open(database_u
     with engine.connect() as connection:
         assert connection.execute(
             text('SELECT testing_status FROM oil_samples WHERE id=:id'),
-            {'id': sample.id},
+            {'id': sample_id},
         ).scalar_one() == 'OPEN'
     command.upgrade(config, 'head')
 
-    reloaded = workbench.load(actor, sample.barcode_value)
+    reloaded = workbench.load(actor, case['barcode'])
     assert reloaded.testing_status == TestingStatus.OPEN
     assert [(item.id, item.selected_for_report) for item in reloaded.tests] == [(record_id, False)]
     engine.dispose()

@@ -1,6 +1,11 @@
-import type {CreateInput,RevisionInput,UploadMetadata,Receipt,MutationResult,DurableInputRejection,ValidationInput} from './importTypes';
+import type {CreateInput,RevisionInput,UploadMetadata,Receipt,MutationResult,DurableInputRejection,ValidationInput,PublicationInput,PublicationCommand,PublicationReview,PublicationResult,Operation,Batch} from './importTypes';
 export const importRoot='/api/laboratory/imports';
 const messages:Record<string,string>={
+  import_preview_changed:'发布依据已变化，原请求已拒绝。请查询操作结果后重新预览。',
+  import_not_ready:'请先完成当前版本的校验，再预览发布结果。',
+  import_publication_blocked:'所选完整油样仍有阻断问题，请核对后重新校验。',
+  warnings_not_acknowledged:'请逐项核对并确认本次发布警告。',
+  import_original_integrity_failed:'原件完整性无法确认，请保留批次并联系管理员。',
   active_files_incomplete:'当前采用的原件尚未齐备，请先确认保存工作簿或两份 CSV。',
   validation_in_progress:'已有校验正在进行，请等待当前任务或刷新状态。',
   import_validation_unavailable:'校验服务暂不可用，请保留原操作并查询结果。',
@@ -31,7 +36,7 @@ export function parseImportError(value:unknown,status:number):ImportError {
   const body=object(value),op=object(body?.operation),result=object(op?.result);
   const code=typeof body?.code==='string'?body.code:'request_failed';
   const proven=status===422&&code==='invalid_import_input'&&body?.disposition==='DURABLE_REJECTED'
-    &&op?.state==='REJECTED'&&(op.action==='CREATE'||op.action==='REVISE'||op.action==='VALIDATE')&&op.batch_id===null
+    &&op?.state==='REJECTED'&&(op.action==='CREATE'||op.action==='REVISE'||op.action==='VALIDATE'||op.action==='PUBLISH')&&op.batch_id===null
     &&op.error_code===null&&result?.code==='invalid_import_input'&&result.status===422&&result.details===null;
   return new ImportError(code,status,proven?op as unknown as DurableInputRejection:undefined);
 }
@@ -49,7 +54,13 @@ async function response<T>(r:Response):Promise<T> {
 export async function readImport<T>(suffix:string,signal?:AbortSignal):Promise<T>{
   return response<T>(await fetch(importRoot+suffix,{cache:'no-store',credentials:'same-origin',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000)}));
 }
-export async function sendImport(action:'CREATE'|'REVISE'|'VALIDATE',key:string,payload:CreateInput|RevisionInput|ValidationInput,batch:string|null,csrf:string):Promise<MutationResult>{
+export async function sendImport(action:'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH',key:string,payload:CreateInput|RevisionInput|ValidationInput|PublicationCommand,batch:string|null,csrf:string):Promise<MutationResult>{
+  if(action==='PUBLISH'){
+    await response<PublicationResult>(await fetch(importRoot+'/'+batch+'/publications',{
+      method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),
+      headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':key},body:JSON.stringify(payload)}));
+    return {operation:await readImport<Operation>('/operations/'+key),batch:await readImport<Batch>('/'+batch)};
+  }
   return response<MutationResult>(await fetch(importRoot+(action==='REVISE'?'/'+batch+'/revisions':action==='VALIDATE'?'/'+batch+'/validations':''),{
     method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),
     headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':key},body:JSON.stringify(payload)}));
@@ -75,4 +86,10 @@ export function uploadOriginal(meta:UploadMetadata,key:string,file:File,csrf:str
     onProgress(0);
     xhr.send(file);
   });
+}
+
+export async function previewPublication(batch:string,payload:PublicationInput,csrf:string):Promise<PublicationReview>{
+  return response<PublicationReview>(await fetch(importRoot+'/'+batch+'/publication-preview',{
+    method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),
+    headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(payload)}));
 }

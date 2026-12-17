@@ -89,7 +89,7 @@ class OilSample:
     barcode_value: str
     identity_status: SampleIdentityStatus
     sampled_at: datetime
-    received_at: datetime
+    received_at: datetime | None
     site_name: str
     equipment_serial: str
     notes: str | None
@@ -97,6 +97,11 @@ class OilSample:
     asset_snapshot: SampleAssetSnapshot | None
     containers: tuple[SampleContainer, ...]
     created_at: datetime
+
+    capture_channel: str = 'MANUAL'
+    purpose: str = 'DAILY'
+    physical_received: bool = True
+    import_provenance: dict | None = None
 
 
 def _snapshot(context: SamplingAssetContext) -> SampleAssetSnapshot:
@@ -295,6 +300,8 @@ class SampleRegistry:
                 asset_snapshot=_decode_snapshot(row['asset_snapshot']),
                 containers=containers,
                 created_at=row['created_at'],
+                capture_channel=row['capture_channel'], purpose=row['purpose'],
+                physical_received=row['physical_received'], import_provenance=row['import_provenance'],
             )
 
     def record_label_print(self, actor: ActorContext, barcode_value: str) -> None:

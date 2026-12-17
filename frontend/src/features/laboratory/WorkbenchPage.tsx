@@ -3,6 +3,7 @@ import { Catalog, QaCheck, QaResult, STATUS_LABEL, TestPackage } from './configu
 import './configuration.css';
 
 import { useAuth } from '../../Auth';
+import {ImportedSourcePanel} from './ImportedSourcePanel';
 import { SampleOperationsPanel } from './SampleOperationsPanel';
 
 type TestType = 'DGA' | 'MOISTURE' | 'BREAKDOWN_VOLTAGE';
@@ -34,7 +35,8 @@ type TestRecord = {
   method: Method;
   measured_at: string;
   instrument_name: string | null;
-  analyst_user_id: string;
+  analyst_user_id: string | null;
+  source_evidence: {source_analyst?:string|null;source_instrument?:string|null;source_qa?:string|null;external_test_id?:string;source_note?:string|null} | null;
   notes: string | null;
   result: Record<string, Measurement>;
   attachments: { id: string; filename: string; content_type: string; byte_size: number }[];
@@ -50,7 +52,10 @@ type Workbench = {
     barcode_value: string;
     identity_status: 'ASSOCIATED' | 'IDENTITY_PENDING';
     sampled_at: string;
-    received_at: string;
+    received_at: string | null;
+    capture_channel: 'MANUAL'|'BULK';
+    purpose: 'DAILY'|'HISTORICAL';
+    physical_received: boolean;
     site_name: string;
     equipment_serial: string;
     notes: string | null;
@@ -77,7 +82,8 @@ const DEFAULT_TYPE_LABEL: Record<TestType, string> = {
   BREAKDOWN_VOLTAGE: '击穿电压',
 };
 
-function localDateTime(value: string) {
+function localDateTime(value: string | null) {
+  if(!value)return '';
   const date = new Date(value);
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 16);
@@ -343,17 +349,18 @@ export function WorkbenchPage() {
         <ul className="container-list" aria-label="样品容器清单">{data.sample.containers.map(container => <li key={container.container_number}>{container.container_number}</li>)}</ul>
       </section>
 
+      {data.sample.capture_channel==='BULK'&&<ImportedSourcePanel barcode={data.sample.barcode_value} purpose={data.sample.purpose} physical={data.sample.physical_received}/>}
       <section className="reception-panel">
         <div className="section-heading"><div><span className="step">03 / 基础信息</span><h2>核对或修正油样信息</h2></div></div>
         <form className="reception-form" onSubmit={saveBasics}>
-          <label>采样时间<input name="sampled_at" type="datetime-local" defaultValue={localDateTime(data.sample.sampled_at)} disabled={data.testing_status !== 'OPEN'} required /></label>
-          <label>收样时间<input name="received_at" type="datetime-local" defaultValue={localDateTime(data.sample.received_at)} disabled={data.testing_status !== 'OPEN'} required /></label>
+          <label>采样时间<input name="sampled_at" type="datetime-local" defaultValue={localDateTime(data.sample.sampled_at)} disabled={data.testing_status !== 'OPEN'||data.sample.capture_channel==='BULK'} required /></label>
+          <label>收样时间<input name="received_at" type="datetime-local" defaultValue={localDateTime(data.sample.received_at)} disabled={data.testing_status !== 'OPEN'||data.sample.capture_channel==='BULK'} required /></label>
           <label>现场名称<input name="site_name" defaultValue={data.sample.site_name} disabled={data.sample.identity_status === 'ASSOCIATED' || data.testing_status !== 'OPEN'} required /></label>
           <label>设备序列号<input name="equipment_serial" defaultValue={data.sample.equipment_serial} disabled={data.sample.identity_status === 'ASSOCIATED' || data.testing_status !== 'OPEN'} required /></label>
-          <label className="wide-field">备注<textarea name="notes" defaultValue={data.sample.notes ?? ''} disabled={data.testing_status !== 'OPEN'} rows={2} /></label>
+          <label className="wide-field">备注<textarea name="notes" defaultValue={data.sample.notes ?? ''} disabled={data.testing_status !== 'OPEN'||data.sample.capture_channel==='BULK'} rows={2} /></label>
           <input type="hidden" name="site_name" value={data.sample.site_name} />
           <input type="hidden" name="equipment_serial" value={data.sample.equipment_serial} />
-          <button className="primary-action wide-field" disabled={busy || data.testing_status !== 'OPEN'}>{data.testing_status === 'OPEN' ? '保存基础信息' : '已定稿，基础信息不可修改'}</button>
+          <button className="primary-action wide-field" disabled={busy || data.testing_status !== 'OPEN'||data.sample.capture_channel==='BULK'}>{data.sample.capture_channel==='BULK'?'导入来源基础信息只读':data.testing_status === 'OPEN' ? '保存基础信息' : '已定稿，基础信息不可修改'}</button>
         </form>
       </section>
 
@@ -382,10 +389,11 @@ export function WorkbenchPage() {
           <div className="measurement-preview">{Object.entries(resultMeasurements(record)).slice(0, 3).map(([code, item]) => <span key={code}>{code.toUpperCase()} {item.qualifier === 'EQ' ? '' : `${item.qualifier} `}{item.value ?? ''}</span>)}</div>
           <div className="quality-evidence"><p>{record.method.display_name} · {record.method.version_label}</p><p>检测时校准：{STATUS_LABEL[record.quality_snapshot?.calibration.status ?? 'NOT_LINKED']}</p>
             {record.quality_snapshot?.qa_results.map(q=><p key={q.code}>{q.label}：{STATUS_LABEL[q.status]} {q.note}</p>)}</div>
+          {record.source_evidence&&<div className="quality-evidence"><p>来源分析人员：{record.source_evidence.source_analyst||'未提供'}</p><p>来源仪器：{record.source_evidence.source_instrument||'未提供'}</p><p>来源 QA：{record.source_evidence.source_qa||'未提供'}</p><p>外部检测号：{record.source_evidence.external_test_id} · 来源备注：{record.source_evidence.source_note||'未提供'}</p></div>}
           <div className="record-actions">
             {record.selected_for_report && <span className="report-result-badge">报告结果</span>}
             {data.testing_status === 'OPEN' && can('laboratory.write') && testTypeCounts[record.test_type] > 1 && !record.selected_for_report && <button type="button" onClick={() => void selectReportResult(record)}>设为报告结果</button>}
-            {data.testing_status === 'OPEN' && can('laboratory.write') && <><button type="button" onClick={() => beginEdit(record)}>修改</button><button type="button" className="danger-action" onClick={() => void remove(record)}>删除</button></>}
+            {data.testing_status === 'OPEN' && can('laboratory.write') && !record.source_evidence && <><button type="button" onClick={() => beginEdit(record)}>修改</button><button type="button" className="danger-action" onClick={() => void remove(record)}>删除</button></>}
           </div>
         </article>)}</div>}
       </section>

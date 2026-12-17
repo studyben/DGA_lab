@@ -115,10 +115,10 @@ def test_withdrawal_retains_immutable_old_token_and_rejects_old_worker(workbench
 @pytest.mark.parametrize('operation', ['finalize', 'no_request', 'withdraw', 'retry'])
 def test_stale_actor_cannot_finalize_after_current_permission_changes(workbench_context, database_url, change, operation):
     engine, identity, admin, sample = workbench_context
-    member = seed_legacy_user(database_url, 'fact-analyst', 'Fact analyst', INITIAL_PASSWORD, ['analyst'])
+    member = seed_legacy_user(database_url, 'fact-analyst', 'Fact analyst', INITIAL_PASSWORD, ['lab_admin'])
     login = identity.login('fact-analyst', INITIAL_PASSWORD)
     analyst = identity.change_password(login.token, INITIAL_PASSWORD, CHANGED_PASSWORD).actor
-    assert 'laboratory.finalize' in analyst.permissions  # Preserve integrated #18 grant.
+    assert 'laboratory.finalize' in analyst.permissions  # Finalizers retain permission; analyst is now entry-only per #53.
     bench = make_workbench(engine, RecordingObjectStore())
     method = next(m for m in bench.load(admin, sample.barcode_value).methods if m.test_type.value == 'MOISTURE')
     bench.add_test(analyst, sample.barcode_value, _moisture(method.id))
@@ -132,7 +132,7 @@ def test_stale_actor_cannot_finalize_after_current_permission_changes(workbench_
     before = bench.get_current_finalization(admin, sample.barcode_value)
     if change == 'revoke':
         current = identity.user_detail(admin, member)
-        identity.change_roles(admin, member, add=['field_engineer'], remove=['analyst'],
+        identity.change_roles(admin, member, add=['field_engineer'], remove=['lab_admin'],
                               expected_revision=current['revision'])
     else:
         identity.set_status(admin, member, 'DISABLED')
