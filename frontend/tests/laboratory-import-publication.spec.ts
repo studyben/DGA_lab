@@ -65,6 +65,10 @@ for(const target of ['OPEN','FINALIZE'] as const){
     expect((await (await page.request.get('/api/laboratory/workbench/'+barcode)).json()).testing_status).toBe(target==='FINALIZE'?'FINALIZED':'OPEN');
     await expect(page.getByText('来源分析人员：未提供',{exact:true})).toBeVisible();
     await page.screenshot({path:'test-results/import-publication-'+target+'.png',fullPage:true});
+    if(target==='FINALIZE'){
+      await page.goto('/lab/reports?barcode='+encodeURIComponent(barcode!));
+      await expect(page.getByRole('status').filter({hasText:'检测已整体定稿，尚未请求系统报告'})).toBeVisible();
+    }
   });
 }
 
