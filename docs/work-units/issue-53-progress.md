@@ -6,3 +6,5 @@
 - Next gate: planreview. No implementation or acceptance pass yet.
 
 Planreview: docs/reviews/plan-review-20261217-004237.md; P1/P2 accepted and amended/re-reviewed. Next accepted-plan commit then S1.
+
+S1 reviewed and local tests passed. Artifact issue-53-s1.md, code-review-20261217-005240.md. Next S2 red tests and atomic publication implementation.

@@ -88,9 +88,12 @@ class LaboratoryTrendSource:
                     raise LaboratoryError('finalization_facts_unavailable', 503)
                 decoded = FinalizationFacts.decode(row)
                 snapshot = decoded.measurement_snapshot()
-                metadata = decoded.snapshot['read_metadata'] if decoded.schema_version == 2 else {}
+                metadata = decoded.snapshot['read_metadata'] if decoded.schema_version in (2, 3) else {}
                 sample = snapshot.sample
                 for result in snapshot.selected_results:
+                    point_metadata = dict(metadata)
+                    if decoded.schema_version == 3:
+                        point_metadata['result_origin'] = result.result_origin
                     method = result.method
                     for field in method.fields:
                         code = field.code
@@ -101,7 +104,7 @@ class LaboratoryTrendSource:
                             method.display_name, method.version_label, field.unit_code, method.configuration is not None,
                             reading.qualifier, reading.value, sample.site_name, sample.equipment_serial,
                             result.instrument_name, tuple(snapshot.acknowledged_warning_codes),row['physical_asset_id'],
-                            row['finalization_token'], sample.asset_snapshot, **metadata))
+                            row['finalization_token'], sample.asset_snapshot, **point_metadata))
         except (LaboratoryError, KeyError, ValueError, TypeError, ArithmeticError) as error:
             raise LaboratoryError('trend_snapshot_unavailable', 503) from error
         return tuple(points)
