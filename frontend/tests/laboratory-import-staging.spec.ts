@@ -72,7 +72,8 @@ test('双表原件显式后台校验后查看问题、完整检测分页并重�
   const downloadPromise=page.waitForEvent('download');
   await page.getByRole('link',{name:'下载原件：tests-staging.csv',exact:true}).click();
   expect(await readFile((await (await downloadPromise).path())!)).toEqual(data.tests);
-  await expect(page.getByRole('button',{name:/发布|定稿/})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'预览发布结果',exact:true})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'确认发布所选油样',exact:true})).toHaveCount(0);
   await page.screenshot({path:'test-results/laboratory-import-staging-preview.png',fullPage:true});
 });
 
@@ -311,6 +312,7 @@ test('另一核对者在同批选择自己的完整原件并校验，原上传�
   const download=page.waitForEvent('download');
   await page.getByRole('link',{name:'下载原件：'+correctedName,exact:true}).click();
   expect(await readFile((await (await download).path())!)).toEqual(corrected);
-  await expect(page.getByRole('button',{name:/取消|删除|发布|定稿/})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/取消|删除|定稿/})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'预览发布结果',exact:true})).toBeDisabled();
   await page.getByRole('region',{name:'保留的原件历史'}).screenshot({path:'test-results/laboratory-import-two-writer-history.png'});
 });

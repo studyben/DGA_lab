@@ -17,7 +17,13 @@ class PublishedSources:
             rows=c.execute(text('''SELECT batch_id,row_id,source_evidence,published_by,published_at
                 FROM laboratory_import_publications WHERE oil_sample_id=:id ORDER BY published_at,batch_id,row_id'''),
                 {'id':sample['id']}).mappings().all()
-            return json.loads(dumped(dict(provenance=sample['import_provenance'],publications=[dict(r) for r in rows])))
+            publications=json.loads(dumped([dict(r) for r in rows]))
+            for publication in publications:
+                for evidence in publication['source_evidence'].get('files',[]):
+                    metadata=c.execute(text('SELECT filename,content_type FROM lab_import_files WHERE id=:id AND batch_id=:batch'),
+                        dict(id=evidence['id'],batch=publication['batch_id'])).mappings().one()
+                    evidence.update(dict(metadata))
+            return json.loads(dumped(dict(provenance=sample['import_provenance'],publications=publications)))
 
     def original(self,actor,barcode,file_id):
         file_id=self.o._uuid(file_id)
