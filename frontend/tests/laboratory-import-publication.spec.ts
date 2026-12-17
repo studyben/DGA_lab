@@ -67,3 +67,19 @@ for(const target of ['OPEN','FINALIZE'] as const){
     await page.screenshot({path:'test-results/import-publication-'+target+'.png',fullPage:true});
   });
 }
+
+
+test('分析员明确看到只能导入未定稿油样',async({page,baseURL})=>{
+  const batch=await fixture(page,baseURL);
+  const fixturePath=process.env.LAB_IMPORT_TWO_WRITER_FIXTURE??(await import('node:path')).resolve(process.cwd(),'../.cache/issue52-tests/s3-browser-actors.json');
+  const actors=JSON.parse(await (await import('node:fs/promises')).readFile(fixturePath,'utf-8'));
+  const login=await page.request.post('/api/auth/login',{headers:{Origin:new URL(baseURL!).origin},data:actors.analyst});
+  expect(login.ok()).toBeTruthy();await page.goto('/lab/imports?batch='+batch.id);
+  const panel=page.getByRole('region',{name:'发布完整油样'});
+  await expect(panel).toContainText('当前账号可导入未定稿油样；整体定稿需具备定稿权限。');
+  const target=panel.getByLabel('发布后状态');await target.focus();await target.press('ArrowDown');await target.press('Enter');
+  await expect(target).toHaveValue('OPEN');
+  await page.getByRole('checkbox',{name:'选择完整油样 S001',exact:true}).check();
+  await panel.getByRole('button',{name:'预览发布结果',exact:true}).click();
+  await expect(panel.getByRole('checkbox',{name:'确认导入为未定稿：暂不进入趋势和健康分析，不生成报告。'})).toBeEnabled();
+});

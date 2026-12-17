@@ -20,3 +20,5 @@ Artifact docs/reviews/code-review-20261217-012706.md. All substantive implementa
 
 ## PR review
 GitHub draft68 and Sungrow draft4 created on equal957afbd heads, base main3a4772a. Canonical PR links Closes53. PR review artifact docs/reviews/pr-68-review-20261217-013016.md: code/description pass; hosted checks pending. Next: accepted PR review commit, final push, verify exact-head CI, then final closeout. No53merge authorized.
+
+Final AC coverage: analyst permission browser explanation added using real isolated role. Publication browser3passed; total covered22. Re-review docs/reviews/pr-68-review-20261217-013431.md passed. Next exact-final-head CI verification and final closeout.
