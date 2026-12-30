@@ -7,6 +7,7 @@ from decimal import Decimal,InvalidOperation
 from uuid import UUID,uuid5
 from dga.assets.public import AssetQueryError
 from dga.shared.auth.public import IdentityError
+from .import_content import canonical_content
 from .import_pdf import MAX_PDFS, safe_pdf_name
 from .import_time import decode_time
 
@@ -84,6 +85,12 @@ def temporal(row,field,snapshot,*,required=True):
         row_zone=values.get(field.replace('_at','_timezone')),
         batch_zone=snapshot.get('source_timezone'),batch_zone_confirmed=snapshot.get('source_timezone_confirmed',False),
         required=required)
+    if parsed['precision']=='DATE':
+        issue(row,'date_only_pending',field,severity='INFO',message='仅有日期，暂不能正式写入。请保留原日期，取得真实时刻后补充。')
+    if (parsed['precision']=='INSTANT' and field in row['overrides']
+            and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',str(row['raw_values'].get(field) or ''))
+            and parsed['local_time'].endswith('T00:00:00')):
+        issue(row,'date_midnight_placeholder',field,message='原件只有日期，不能以午夜补齐时刻。')
     for code in parsed['issue_codes']: issue(row,code,field)
     return parsed
 
@@ -247,7 +254,9 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
                     from datetime import datetime
                     try:
                         historical=assets.resolve_sampling_context(actor,asset.id,sampled_at=datetime.fromisoformat(sampled['utc_instant']))
-                        p['asset']['historical_context']=dict(status='VERIFIED',site_name=historical.site_name,
+                        if historical.location_kind!=context:
+                            issue(row,'sampling_context_mismatch','sampling_context')
+                        p['asset']['historical_context']=dict(status='VERIFIED',location_kind=historical.location_kind,site_name=historical.site_name,
                             customer_name=historical.customer_name,site_id=str(historical.site_id) if historical.site_id else None)
                     except AssetQueryError: issue(row,'historical_context_unverified','sampled_at',severity='WARNING')
                 else: issue(row,'historical_context_unverified','sampled_at',severity='WARNING')
@@ -318,6 +327,13 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
             for row in group: issue(row,'duplicate_test_key','external_test_id',evidence=sorted(x['id'] for x in group))
     for sample in samples:
         related=[x for x in tests if x['sample_row_id']==sample['id']]
+        detached = [x for x in tests if not x['sample_row_id'] and x['external_sample_id']
+                    and x['external_sample_id']==sample['external_sample_id'] and
+                    ((x['source_lab_id'] and x['source_lab_id']==sample['source_lab_id']) or
+                     x['parsed_values']['source_lab_key']==sample['parsed_values']['source_lab_key'])]
+        if detached:
+            issue(sample,'unresolved_related_test','external_sample_id',
+                  message='核对未关联检测中的来源、油样号和检测号，不能跳过同一油样的检测。')
         by_type=defaultdict(list)
         for row in related:
             by_type[row['parsed_values']['test_type']].append(row)
@@ -338,8 +354,16 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
                 for row in group: issue(row,code,'report_selected',evidence=kind)
         child_errors=sum(x['severity']=='ERROR' for row in related for x in row['issues'])
         child_warnings=sum(x['severity']=='WARNING' for row in related for x in row['issues'])
-        sample['parsed_values'].update(related_test_count=len(related),related_error_count=child_errors,
+        child_info=sum(x['severity']=='INFO' for row in related for x in row['issues'])
+        sample['parsed_values'].update(related_test_count=len(related),related_error_count=child_errors,related_info_count=child_info,
             related_warning_count=child_warnings,checked=not child_errors and not any(x['severity']=='ERROR' for x in sample['issues']))
+        p=sample['parsed_values']
+        context=(p['asset'] or {}).get('historical_context',{})
+        p['ready_for_review'] = (p['checked'] and context.get('status')=='VERIFIED'
+            and context.get('location_kind')==p['sampling_context']
+            and all(t['parsed_values']['temporal']['measured_at']['precision']=='INSTANT' for t in related))
+        if p['ready_for_review']:
+            p['review_digest']=canonical_content(snapshot['purpose'],sample,related)
     for row in tests: row['parsed_values']['checked']=not any(x['severity']=='ERROR' for x in row['issues'])
     sample_pages={row['id']:index//20+1 for index,row in enumerate(sorted(samples,key=lambda r:(r['row_number'],r['id'])))}
     test_groups=defaultdict(list)

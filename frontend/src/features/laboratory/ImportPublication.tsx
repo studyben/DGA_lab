@@ -2,13 +2,13 @@ import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '../../Auth';
 import {previewPublication} from './importApi';
 import type {Batch,PublicationCommand,PublicationReview,PublicationTarget} from './importTypes';
-const blockers:Record<string,string>={complete_timestamp_required:'需要明确的采样与检测时刻',verified_context_required:'尚未确认采样时资产上下文',sampling_context_mismatch:'采样位置与资产历史不一致',report_file_not_provided:'请补传已声明的原始 PDF 并重新校验',method_pdf_required:'所选方法必须附原始 PDF',published_pdf_conflict:'无法替换已发布油样的原始 PDF',report_filename_invalid:'请核对原始 PDF 文件名',source_record_conflict:'同一来源编号的业务内容不同，不会覆盖原记录',published_row_identity_conflict:'此行已发布，不可改换来源身份',report_selection_required:'同类型多次检测须选择一项结果',report_selection_conflict:'同类型仅可采用一项结果'};
+const blockers:Record<string,string>={date_midnight_placeholder:'原件只有日期，不能用午夜补时刻',unresolved_related_test:'请核对未关联检测中的油样号和检测号',complete_timestamp_required:'需要明确的采样与检测时刻',verified_context_required:'尚未确认采样时资产上下文',sampling_context_mismatch:'采样位置与资产历史不一致',report_file_not_provided:'请补传已声明的原始 PDF 并重新校验',method_pdf_required:'所选方法必须附原始 PDF',published_pdf_conflict:'无法替换已发布油样的原始 PDF',report_filename_invalid:'请核对原始 PDF 文件名',source_record_conflict:'同一来源编号的业务内容不同，不会覆盖原记录',published_row_identity_conflict:'此行已发布，不可改换来源身份',report_selection_required:'同类型多次检测须选择一项结果',report_selection_conflict:'同类型仅可采用一项结果'};
 const outcomes:Record<string,string>={NEW:'新增正式油样',SKIP:'已有相同资料，跳过',FINALIZE_EXISTING:'将已有未定稿油样整体定稿'};
 export function ImportPublication({batch,selected,locked,onClear,onPublish}:{batch:Batch;selected:string[];locked:boolean;onClear:()=>void;onPublish:(value:PublicationCommand)=>void}){
   const {session,can}=useAuth();const [target,setTarget]=useState<PublicationTarget>('OPEN');
   const [review,setReview]=useState<PublicationReview|null>(null),[ack,setAck]=useState<string[]>([]),[confirm,setConfirm]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');const revision=useRef(0);
-  const signature=JSON.stringify([batch.id,batch.revision,batch.current_job?.id,batch.validation_current,selected,target]);
+  const signature=JSON.stringify([batch.id,batch.revision,batch.updated_at,batch.current_job?.id,batch.validation_current,selected,target]);
   useEffect(()=>{revision.current++;setReview(null);setAck([]);setConfirm(false);setError('');setBusy(false);},[signature]);
   useEffect(()=>()=>{revision.current++;},[]);
   async function preview(){
@@ -28,7 +28,17 @@ export function ImportPublication({batch,selected,locked,onClear,onPublish}:{bat
     {busy&&<p role="status">正在重新核对来源、方法、资产与正式记录…</p>}
     {error&&<p role="alert">{error}</p>}
     {review&&<div><p>本次选择 {review.counts.selected_samples} 个；新增 {review.counts.new_samples} 个；相同资料跳过 {review.counts.skipped} 个。</p>
-      <table aria-label="正式发布预览"><thead><tr><th>来源油样号</th><th>全部检测</th><th>预计动作</th><th>阻断原因</th></tr></thead><tbody>{review.items.map(item=><tr key={item.row_id}><td>{item.external_sample_id}</td><td>{item.test_count}</td><td>{outcomes[item.outcome]??item.outcome}{item.barcode&&<small>{item.barcode}</small>}</td><td>{item.errors.map(code=><p key={code}>{blockers[code]??code}</p>)}</td></tr>)}</tbody></table>
+      <table aria-label="正式发布预览"><thead><tr><th>来源油样号</th><th>全部检测</th><th>预计动作</th><th>阻断原因</th></tr></thead><tbody>{review.items.map(item=><tr key={item.row_id}><td>{item.external_sample_id}</td><td>{item.test_count}</td><td>{outcomes[item.outcome]??item.outcome}{item.barcode&&<small>{item.barcode}</small>}
+        {!!item.current_tests?.length&&<details><summary>核对正式记录（{item.current_tests.length} 条）</summary>
+          {item.current_tests.map(test=><div key={test.id}>
+            <strong>{test.test_type} · {test.selected_for_report?'已采用':'未采用'}</strong>
+            <p>{test.measured_at} · {test.method.display_name} · {test.method.version_label}</p>
+            {Object.entries(test.result).map(([name,reading])=>{
+              const field=test.method.fields.find(f=>f.code.toLowerCase()===name)??test.method.fields[0];
+              return <p key={name}>{field?.code} {reading.qualifier} {reading.value??''} {field?.unit_code}</p>;
+            })}
+          </div>)}
+        </details>}</td><td>{item.errors.map(code=><p key={code}>{blockers[code]??code}</p>)}</td></tr>)}</tbody></table>
       {review.warnings.length>0&&<fieldset disabled={blocked}><legend>逐项确认来源警告</legend>{review.warnings.map(w=><label className="lab-import-choice" key={w.id}><input type="checkbox" checked={ack.includes(w.id)} onChange={e=>setAck(old=>e.target.checked?[...old,w.id]:old.filter(id=>id!==w.id))}/>{w.message}</label>)}</fieldset>}
       <label className="lab-import-choice"><input type="checkbox" disabled={blocked||!review.can_publish} checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{target==='FINALIZE'?'确认整体定稿：导入后锁定检测数据，进入分析；本操作不生成系统 PDF。':'确认导入为未定稿：暂不进入趋势和健康分析，不生成报告。'}</label>
       <button type="button" disabled={blocked||!review.can_publish||!confirm||review.warning_ids.some(id=>!ack.includes(id))} onClick={()=>onPublish({expected_revision:review.revision,sample_row_ids:review.sample_row_ids,target:review.target,preview_digest:review.preview_digest,acknowledged_warning_ids:ack})}>确认发布所选油样</button>

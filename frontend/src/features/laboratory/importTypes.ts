@@ -14,7 +14,7 @@ export type OriginalFile={id:string;batch_id:string;role:FileRole;state:'PENDING
   received_at:string|null;failure_code:string|null};
 export type Binding={source_lab_key:string;source_lab_id:string;display_name:string;source_kind:SourceLab['source_kind'];
   reason:string;confirmed_by:string;confirmed_at:string};
-export type Batch={id:string;format_version:1;input_format:InputFormat;purpose:Purpose;source_timezone:string|null;
+export type Batch={progress?:{created:number;referenced:number;skipped:number;open:number;finalized:number;pending:number};id:string;format_version:1;input_format:InputFormat;purpose:Purpose;source_timezone:string|null;
   source_timezone_confirmed:boolean;revision:number;business_state:'STAGED'|'PARTIAL'|'COMPLETE';validation_state:string;
   manifest_state?:'EMPTY'|'PARTIAL'|'COMPLETE';source_labs?:Binding[];active_files?:Pick<OriginalFile,'id'|'role'|'filename'|'byte_size'|'sha256'>[];
   created_at:string;updated_at:string;created_by:string;current_job?:ValidationJob|null;validation_current?:boolean;stale?:boolean;summary?:ValidationSummary};
@@ -49,12 +49,12 @@ export type TemporalEvidence={raw:unknown;precision:'DATE'|'INSTANT'|'MISSING'|'
 export type MeasurementEvidence={raw_value:unknown;qualifier:string|null;value:string|null;unit:string|null;source_precision:string|null};
 export type StagedIssue={version:1;id:string;code:string;severity:Severity;file_id:string;sheet:string|null;
   row_number:number|null;field:string|null;row_id:string|null;external_sample_id?:string|null;external_test_id?:string|null;
-  raw_value:unknown;message:string;suggestion:string;sample_row_id?:string|null;
+  original_value?:unknown;reviewed_value?:unknown;raw_value:unknown;message:string;suggestion:string;sample_row_id?:string|null;
   sample_page?:number|null;test_page?:number|null;unassigned_page?:number|null};
 export type ParsedEvidence={temporal?:Record<string,TemporalEvidence>;measurements?:Record<string,MeasurementEvidence>;
   reports?:{filename:string;state:'MATCHED'|'DECLARED_NOT_PROVIDED'}[];source_evidence?:Record<string,unknown>;
   asset?:Record<string,unknown>|null;[key:string]:unknown};
-export type StagedRow={id:string;file_id:string;batch_id:string;sheet:'油样信息'|'检测结果';row_number:number;
+export type StagedRow={disposition?:'READY'|'BLOCKED'|'DUPLICATE';barcode?:string;testing_status?:string;id:string;file_id:string;batch_id:string;sheet:'油样信息'|'检测结果';row_number:number;
   raw_values:Record<string,unknown>;raw_cell_types:Record<string,string>;overrides:Record<string,unknown>;
   reviewed_values:Record<string,unknown>;parsed_values:ParsedEvidence;issues:StagedIssue[];parsed_revision:number|null;
   sample_row_id:string|null;source_lab_id:string|null;external_sample_id:string|null;external_test_id:string|null;
@@ -74,4 +74,7 @@ export type PublicationResult={batch_id:string;target:PublicationTarget;items:Pu
 export type PublicationReview={revision:number;sample_row_ids:string[];target:PublicationTarget;preview_digest:string;
   can_publish:boolean;counts:{selected_samples:number;new_samples:number;skipped:number};warning_ids:string[];
   warnings:{id:string;code:string;message:string}[];
-  items:{row_id:string;external_sample_id:string;outcome:string;test_count:number;errors:string[];barcode:string|null}[]};
+  items:{row_id:string;external_sample_id:string;outcome:string;test_count:number;errors:string[];barcode:string|null;
+    current_tests?:{id:string;test_type:string;measured_at:string;selected_for_report:boolean;
+      method:{display_name:string;version_label:string;fields:{code:string;unit_code:string|null}[]};
+      result:Record<string,{value:string|null;qualifier:string}>}[]}[]};

@@ -176,10 +176,21 @@ def import_router(imports, actor_dependency, mutation_actor):
         value=await run_in_threadpool(call,imports.validate,actor,batch_id,idempotency_key=str(key),writing=True,**body)
         return JSONResponse(value,status_code=202,headers={'Cache-Control':'no-store'})
 
+    @router.get('/{batch_id}/review-methods')
+    def methods(batch_id: UUID, actor=Depends(actor_dependency)):
+        return JSONResponse(call(imports.review_methods,actor,batch_id),headers={'Cache-Control':'private, no-store'})
+
+    @router.get('/{batch_id}/issues/export')
+    def export(batch_id: UUID, expected_revision:int=Query(ge=0), actor=Depends(actor_dependency)):
+        data=call(imports.export_issues,actor,batch_id,expected_revision=expected_revision)
+        return JSONResponse(data,headers={'Cache-Control':'private, no-store',
+            'Content-Disposition':f'attachment; filename="issues-{batch_id}-r{expected_revision}.json"'})
+
     @router.get('/{batch_id}/samples')
     def samples(batch_id: UUID,page: int=Query(default=1,ge=1,le=100000),
+                disposition: Literal['READY','BLOCKED','DUPLICATE']|None=None,
                 severity: Literal['ERROR','WARNING','INFO']|None=None,actor=Depends(actor_dependency)):
-        return JSONResponse(call(imports.samples,actor,batch_id,page=page,severity=severity),headers={'Cache-Control':'no-store'})
+        return JSONResponse(call(imports.samples,actor,batch_id,page=page,severity=severity,disposition=disposition),headers={'Cache-Control':'no-store'})
 
     @router.get('/{batch_id}/samples/{row_id}')
     def sample(batch_id: UUID,row_id: UUID,test_page: int=Query(default=1,ge=1,le=100000),actor=Depends(actor_dependency)):

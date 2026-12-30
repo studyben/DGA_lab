@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from dga.shared.auth.public import AuditTrail, IdentityService, require_permission
 from .errors import LaboratoryError
+from .import_progress import progress
 from .import_contracts import CreateImport
 
 
@@ -33,6 +34,7 @@ class ImportAction(StrEnum):
     QUEUED = 'LAB_IMPORT_VALIDATION_QUEUED'
     COMPLETED = 'LAB_IMPORT_VALIDATION_COMPLETED'
     FAILED = 'LAB_IMPORT_VALIDATION_FAILED'
+    ISSUES_EXPORTED = 'LAB_IMPORT_ISSUES_EXPORTED'
     PUBLISHED = 'LAB_IMPORT_PUBLISHED'
 
 
@@ -224,7 +226,7 @@ class LaboratoryImports:
             files, manifest_state = self._manifest(c, row)
             from .import_jobs import ValidationJobs
             validation = ValidationJobs(self).status(c,row)
-            return json.loads(dumped(dict(row, manifest_state=manifest_state, active_files=files, source_labs=[dict(x) for x in bindings], **validation)))
+            return json.loads(dumped(dict(row, progress=progress(c, [row['id']])[str(row['id'])], manifest_state=manifest_state, active_files=files, source_labs=[dict(x) for x in bindings], **validation)))
 
     def list_batches(self, actor, *, page=1, q='', state=None, purpose=None,
                      created_from=None, created_to=None, actor_id=None, source_lab_id=None, **filters):
@@ -274,7 +276,11 @@ class LaboratoryImports:
                 SELECT (SELECT count(*) FROM matching) AS total,
                        (SELECT jsonb_agg(to_jsonb(p)) FROM (SELECT * FROM matching
                         ORDER BY created_at DESC,id LIMIT 20 OFFSET :offset) p) AS items"""), params).mappings().one()
-            return dict(items=rows['items'] or [], total=rows['total'], page=page, page_size=20)
+            items = rows['items'] or []
+            counts = progress(c, [self._uuid(b['id']) for b in items])
+            for item in items:
+                item['progress'] = counts[item['id']]
+            return dict(items=items, total=rows['total'], page=page, page_size=20)
 
     def operation(self, actor, key):
         try:
@@ -510,9 +516,39 @@ class LaboratoryImports:
         from .import_jobs import ValidationJobs
         return ValidationJobs(self).process(worker_id,lease_seconds=lease_seconds)
 
-    def samples(self,actor,batch_id,*,page=1,severity=None):
+    def review_methods(self, actor, batch_id):
+        with self.engine.begin() as c:
+            actor = self._authorize(c,actor)
+            catalog = self.configuration.import_catalog(actor,connection=c)
+            self._locked(c,batch_id)
+            active = {t['code'] for t in catalog['types'] if t['is_active']}
+            return [{key:m[key] for key in ('id','test_type','display_name','version_label','fields')}
+                    for m in catalog['methods'] if m['test_type'] in active and m['is_active']
+                    and m['configuration'] and m['fields'] and all(f['unit_code'] for f in m['fields'])]
+
+    def export_issues(self, actor, batch_id, *, expected_revision):
         from .import_preview import ImportPreview
-        return ImportPreview(self).samples(actor,batch_id,page=page,severity=severity)
+        with self.engine.begin() as c:
+            reader = ImportPreview(self)
+            batch,state,result = reader.context(c,actor,batch_id)
+            if type(expected_revision) is not int or batch['revision']!=expected_revision:
+                fail('import_stale_revision',409)
+            if not state['validation_current'] or not result:
+                fail('import_not_ready',409)
+            items = list(result['file_issues'])
+            rows = c.execute(text('''SELECT raw_values,overrides,issues FROM lab_import_rows
+                WHERE batch_id=:batch AND parsed_values->>'_validation_job_id'=:job
+                ORDER BY sheet,row_number,id'''),dict(batch=batch['id'],job=str(result['id']))).mappings()
+            for row in rows:
+                for item in row['issues']:
+                    items.append(reader.describe(item,row['raw_values'],row['overrides']))
+            meta = dict(batch_id=str(batch['id']),revision=expected_revision,job_id=str(result['id']),total=len(items))
+            self.audit.append(c,actor,ImportAction.ISSUES_EXPORTED,entity_id=batch['id'],details=meta)
+            return dict(**meta,items=items)
+
+    def samples(self,actor,batch_id,*,page=1,severity=None,disposition=None):
+        from .import_preview import ImportPreview
+        return ImportPreview(self).samples(actor,batch_id,page=page,severity=severity,disposition=disposition)
 
     def sample(self,actor,batch_id,row_id,*,test_page=1):
         from .import_preview import ImportPreview

@@ -4,7 +4,7 @@ const root='/api/laboratory/imports';
 const sampleColumns='source_lab_key,source_lab_name,external_sample_id,source_site_name,source_whole_unit_serial,source_transformer_serial,formal_asset_id,system_asset_number,sampled_at,sampled_timezone,sampling_context,physical_received,received_at,received_timezone,container_count,report_filenames,notes,source_note'.split(',');
 const testColumns='source_lab_key,external_sample_id,external_test_id,test_type,measured_at,measured_timezone,source_method,source_method_version,method_version_id,report_selected,source_instrument,source_analyst,source_qa,h2_value,h2_qualifier,h2_unit,ch4_value,ch4_qualifier,ch4_unit,c2h2_value,c2h2_qualifier,c2h2_unit,c2h4_value,c2h4_qualifier,c2h4_unit,c2h6_value,c2h6_qualifier,c2h6_unit,co_value,co_qualifier,co_unit,co2_value,co2_qualifier,co2_unit,result_value,result_qualifier,result_unit,notes,source_note'.split(',');
 const csv=(columns:string[],rows:Record<string,string>[])=>Buffer.from([columns,...rows.map(r=>columns.map(k=>r[k]??''))].map(row=>row.map(v=>'"'+v.replaceAll('"','""')+'"').join(',')).join('\r\n'));
-async function fixture(page:Page,baseURL:string|undefined,withReport=false){
+async function fixture(page:Page,baseURL:string|undefined,withReport=false,repair=false){
   const login=await page.request.post('/api/auth/login',{headers:{Origin:new URL(baseURL!).origin},data:{username:'browser-admin',password:'Browser changed passphrase 84!'}});
   expect(login.ok()).toBeTruthy();const session=await login.json();
   const headers={Origin:new URL(baseURL!).origin,'X-CSRF-Token':session.csrf_token};
@@ -17,13 +17,18 @@ async function fixture(page:Page,baseURL:string|undefined,withReport=false){
   expect(created.status()).toBe(201);const batch=(await created.json()).batch;
   const rows=Array.from({length:21},(_,i)=>({source_lab_key:'LAB_A',report_filenames:withReport&&i<2?'["shared.pdf"]':'',external_sample_id:'S'+String(i+1).padStart(3,'0'),sampled_at:'2025-06-01T12:00:00Z',sampling_context:'SITE',formal_asset_id:'40000000-0000-0000-0000-000000000002',physical_received:'FALSE',container_count:'0',source_note:'Historical external original'}));
   const tests=rows.map(s=>({source_lab_key:'LAB_A',external_sample_id:s.external_sample_id,external_test_id:'T1',test_type:'MOISTURE',measured_at:'2025-06-02T12:00:00Z',method_version_id:mid,result_value:'1.23',result_qualifier:'EQ',result_unit:'TEST-UNIT'}));
+  if(repair){
+    rows[0].formal_asset_id='';
+    tests[0].method_version_id='';
+    tests[1].method_version_id='';
+  }
   for(const [role,columns,data] of [['SAMPLES',sampleColumns,rows],['TESTS',testColumns,tests]] as const){
     const response=await page.request.post(root+'/'+batch.id+'/files?role='+role+'&filename='+role+'.csv',{headers:{...headers,'Idempotency-Key':randomUUID(),'Content-Type':'text/csv'},data:csv(columns,data)});expect(response.status()).toBe(201);
   }
   const current=await (await page.request.get(root+'/'+batch.id)).json();
   expect((await page.request.post(root+'/'+batch.id+'/validations',{headers:{...headers,'Idempotency-Key':randomUUID()},data:{expected_revision:current.revision}})).status()).toBe(202);
   await expect.poll(async()=> (await (await page.request.get(root+'/'+batch.id)).json()).validation_current,{timeout:45000}).toBe(true);
-  return batch;
+  return {...batch,mid};
 }
 for(const target of ['OPEN','FINALIZE'] as const){
   test('跨页选择完整油样并'+target+'；发布回执与来源可追溯',async({page,baseURL})=>{
@@ -180,4 +185,64 @@ test('保存恢复请求失败时不上传 PDF，也不宣称已保存',async({p
   await expect(page.getByText(/已保存 1 份 PDF/)).toHaveCount(0);
   await expect(page.getByText(/待上传 1 份/)).toBeVisible();
   expect(uploads).toBe(0);
+});
+
+test('原批次续办，选择正式设备和多行方法，补传后重验', async ({page,baseURL})=>{
+  test.setTimeout(90000);
+  const batch=await fixture(page,baseURL,true,true);
+  await page.goto('/lab/imports?batch='+batch.id);
+  const filter=page.getByLabel('油样处理状态');
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByText('下载全部问题清单（JSON）').click()]);
+  expect(download.suggestedFilename()).toBe('issues-'+batch.id+'-r2.json');
+  await filter.selectOption('READY');
+  await page.getByRole('checkbox',{name:'选择完整油样 S003'}).check();
+  const panel=page.getByRole('region',{name:'发布完整油样'});
+  await panel.getByRole('button',{name:'预览发布结果'}).click();
+  await expect(panel.getByRole('button',{name:'确认发布所选油样'})).toBeVisible();
+  for(const box of await panel.getByRole('checkbox').all())await box.check();
+  await panel.getByRole('button',{name:'确认发布所选油样'}).click();
+  await expect(page.getByRole('region',{name:'正式导入结果'})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('region',{name:'批次续办'})).toContainText('待处理 20');
+  await filter.selectOption('BLOCKED');
+  await page.getByRole('button',{name:'查看油样 S001'}).click();
+  await page.getByRole('button',{name:'核对油样 S001'}).click();
+  await page.getByLabel('整机或变压器序列号').fill('TX-CURRENT-2002');
+  await page.getByRole('button',{name:'搜索正式资产'}).click();
+  const asset=page.getByLabel('核对 formal_asset_id',{exact:true});
+  await expect(asset).toHaveValue('');
+  await page.getByRole('button',{name:'选择变压器 TX-CURRENT-2002'}).click();
+  await expect(asset).toHaveValue('40000000-0000-0000-0000-000000000002');
+  await page.getByLabel('本行核对原因').fill('Checked transformer');
+  await page.getByRole('button',{name:'保存本行核对'}).click();
+  const validate=page.getByRole('button',{name:'校验暂存资料',exact:true});
+  await validate.click();
+  const bulk=page.getByRole('region',{name:'批量关联检测方法'});
+  await expect(bulk).toBeVisible({timeout:45000});
+  for(const id of ['S001','S002']){
+    await page.getByRole('button',{name:'查看油样 '+id}).click();
+    await bulk.getByLabel('关联方法 '+id+' · T1').check();
+  }
+  await bulk.getByLabel('采用方法版本').selectOption(batch.mid);
+  await bulk.getByLabel('关联原因').fill('Explicitly verified both methods');
+  await bulk.getByRole('button',{name:'保存 2 行方法关联'}).click();
+  await expect(validate).toBeEnabled();
+  const doc=await page.context().newPage();
+  await doc.setContent('<h1>Shared report</h1>');
+  const buffer=await doc.pdf();
+  await doc.close();
+  await page.getByLabel('选择原始 PDF').setInputFiles({name:'shared.pdf',buffer,mimeType:'application/pdf'});
+  await page.getByRole('button',{name:'上传原始 PDF'}).click();
+  await expect(page.getByText('已保存 1 份 PDF，请重新校验暂存资料。')).toBeVisible();
+  await validate.click();
+  await expect(page.getByText('当前筛选暂无可显示油样',{exact:false})).toBeVisible({timeout:45000});
+  await filter.selectOption('READY');
+  await expect(page.getByRole('checkbox',{name:'选择完整油样 S001'})).toBeEnabled();
+  await filter.selectOption('DUPLICATE');
+  await page.getByRole('checkbox',{name:'选择完整油样 S003'}).check();
+  await panel.getByLabel('发布后状态').selectOption('FINALIZE');
+  await panel.getByRole('button',{name:'预览发布结果'}).click();
+  await panel.getByText('核对正式记录',{exact:false}).click();
+  await expect(panel).toContainText('MOISTURE EQ 1.230000 TEST-UNIT');
+  await expect(panel).toContainText('将已有未定稿油样整体定稿');
 });
