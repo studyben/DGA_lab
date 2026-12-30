@@ -260,16 +260,18 @@ class DecodedFinalization:
         return _Legacy.model_validate(self.to_report_snapshot())
 
     def to_report_snapshot(self):
-        if self.schema_version == 3:
-            raise LaboratoryError('import_summary_not_supported', 409)
         data = self.snapshot
         if self.schema_version == 1:
             return data
         tests = {r['test_id']: r for r in data['active_tests']}
         result_keys = ('test_id', 'test_type', 'method', 'measured_at', 'instrument_name', 'quality_snapshot', 'notes', 'result')
         sample_keys = ('barcode', 'sampled_at', 'received_at', 'site_name', 'equipment_serial', 'notes', 'identity_status', 'asset_snapshot')
+        if self.schema_version == 3:
+            sample_keys += ('formal_asset_id', 'import_provenance', 'physical_received')
+            result_keys += ('result_origin', 'source_evidence')
         return dict(schema_version=1, sample={key: data['sample'][key] for key in sample_keys},
                     selected_results=[{key: tests[i][key] for key in result_keys} for i in data['adopted_test_ids']],
+                    **({'read_metadata': data['read_metadata']} if self.schema_version == 3 else {}),
                     quality_evidence=[r['quality_snapshot'] for r in data['active_tests'] if r['quality_snapshot'] is not None],
                     acknowledged_warning_codes=data['acknowledged_warning_codes'], finalization=data['finalization'])
 

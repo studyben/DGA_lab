@@ -112,7 +112,18 @@ test('补传共享 PDF，重新校验后按条码预览、下载并提示会话�
   await panel.getByRole('button',{name:'确认发布所选油样'}).click();
   const receipt=page.getByRole('region',{name:'正式导入结果'});
   await expect(receipt.getByRole('link')).toHaveCount(2);
-  const barcode=await receipt.getByRole('link').first().textContent();
+  // Publication receipts have no ordering contract. Check both shared reports by source identity.
+  const barcodes=await receipt.getByRole('link').allTextContents();
+  const bySource=new Map<string,string>();
+  for(const code of barcodes){
+    const response=await page.request.get(root+'/published/'+encodeURIComponent(code)+'/sources');
+    expect(response.ok()).toBeTruthy();
+    bySource.set((await response.json()).provenance.external_sample_id,code);
+  }
+  expect([...bySource.keys()].sort()).toEqual(['S001','S002']);
+  await page.goto('/lab/reports?barcode='+bySource.get('S002'));
+  await expect(page.getByText(/T1 · TESTS.csv · 第 3 行/)).toBeVisible();
+  const barcode=bySource.get('S001')!;
   await page.goto('/lab/reports?barcode='+barcode);
   await expect(page.getByText('extra.pdf')).toHaveCount(0);
   await page.getByRole('button',{name:'预览 shared.pdf'}).click();
@@ -122,6 +133,34 @@ test('补传共享 PDF，重新校验后按条码预览、下载并提示会话�
   const file=await pending;
   expect(file.suggestedFilename()).toBe('shared.pdf');
   expect((await import('node:fs')).readFileSync(await file.path())).toEqual(buffer);
+  await expect(page.getByRole('heading',{name:'第三方原始报告'})).toBeVisible();
+  await expect(page.getByText('未请求',{exact:true})).toBeVisible();
+  await expect(page.getByText(/T1 · TESTS.csv · 第 2 行/)).toBeVisible();
+  await page.getByRole('button',{name:'生成系统汇总报告'}).click();
+  await expect(page.getByRole('button',{name:'预览系统汇总'})).toBeVisible({timeout:30000});
+  await page.getByRole('button',{name:'预览系统汇总'}).click();
+  await expect(page.getByLabel('系统汇总 PDF 第 1 页')).toBeVisible();
+  await page.getByRole('button',{name:'关闭预览'}).first().click();
+  await page.screenshot({path:'test-results/import-system-summary.png',fullPage:true});
+  const summaryDownload=page.waitForEvent('download');
+  await page.getByRole('button',{name:'下载系统汇总'}).click();
+  const summary=await summaryDownload;
+  expect(summary.suggestedFilename()).toBe(barcode+'.pdf');
+  const content=(await import('node:fs')).readFileSync(await summary.path());
+  expect(content.subarray(0,5).toString()).toBe('%PDF-');
+  expect(content.equals(buffer)).toBe(false);
+  const session=await (await page.request.get('/api/auth/session')).json();
+  const withdrawn=await page.request.post('/api/laboratory/samples/'+barcode+'/finalization-withdrawals',{
+    headers:{Origin:new URL(baseURL!).origin,'X-CSRF-Token':session.csrf_token},data:{reason:'资料复核'}});
+  expect(withdrawn.ok()).toBeTruthy();
+  await page.getByRole('button',{name:'下载系统汇总'}).click();
+  await expect(page.getByText('报告已生成，可在线预览或下载。')).toHaveCount(0);
+  await expect(page.getByLabel('系统汇总 PDF 第 1 页')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'下载系统汇总'})).toHaveCount(0);
+  await expect(page.getByText('检测尚未整体定稿，无法生成报告。')).toBeVisible();
+  await expect(page.getByRole('button',{name:'生成系统汇总报告'})).toHaveCount(0);
+  await page.getByRole('button',{name:'预览 shared.pdf'}).click();
+  await expect(page.getByLabel('原始 PDF 第 1 页')).toBeVisible();
   await page.context().clearCookies();
   await page.getByRole('button',{name:'下载 shared.pdf'}).click();
   await expect(page.getByRole('alert')).toContainText('登录已失效');
