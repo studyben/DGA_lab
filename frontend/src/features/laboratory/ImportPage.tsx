@@ -447,6 +447,7 @@ export function ImportPage(){
         if(!sameOriginal(metadata,value.payload))throw new Error('所选原件与原请求的名称、MIME、长度或 SHA256 不一致，尚未发送。');
         const result=await uploadOriginal(value.payload,value.key,file,csrf,p=>{if(flight.current===owner)setProgress(p);});
         await finish(result.operation,owner);
+        return result.operation.state==='COMPLETED'&&result.operation.result?.file_id===result.file.id;
       }else{
         const result=await sendImport(value.action,value.key,value.payload,value.batch_id,csrf);
         await finish(result.operation,owner);
@@ -489,9 +490,9 @@ export function ImportPage(){
           const payload=await fileMetadata(file,batch.id,'PDF');
           if(flight.current!==owner)return;
           setSelected(old=>({...old,PDF:file}));
-          await run(prepareIntent({action:'RECEIVE',batch_id:batch.id,payload}),owner,file);
+          const confirmed=await run(prepareIntent({action:'RECEIVE',batch_id:batch.id,payload}),owner,file);
           if(flight.current!==owner)return;
-          if(retained.current){
+          if(!confirmed){
             setPdfStatus('已确认 '+index+' 份，已暂停在 '+file.name+'。请核对上方操作结果。');return;
           }
           setPdfQueue(pdfQueue.slice(index+1));
@@ -526,8 +527,8 @@ export function ImportPage(){
   }
   async function retry(value:ImportIntent){
     await owned(async owner=>{
-      await run(value,owner,value.action==='RECEIVE'?selected[value.payload.role]:undefined);
-      if(value.action==='RECEIVE'&&value.payload.role==='PDF'&&!retained.current){
+      const confirmed=await run(value,owner,value.action==='RECEIVE'?selected[value.payload.role]:undefined);
+      if(confirmed&&value.action==='RECEIVE'&&value.payload.role==='PDF'){
         setPdfQueue(old=>old.filter(f=>f.name!==value.payload.filename));
         setPdfStatus('已恢复 '+value.payload.filename+'，上传剩余文件后请重新校验。');
       }

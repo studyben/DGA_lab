@@ -125,3 +125,19 @@ test('补传共享 PDF，重新校验后按条码预览、下载并提示会话�
   await page.getByRole('button',{name:'下载 shared.pdf'}).click();
   await expect(page.getByRole('alert')).toContainText('登录已失效');
 });
+
+test('保存恢复请求失败时不上传 PDF，也不宣称已保存',async({page,baseURL})=>{
+  const batch=await fixture(page,baseURL,true);
+  await page.addInitScript(()=>{
+    Storage.prototype.setItem=function(){throw new DOMException('write failure','QuotaExceededError');};
+  });
+  let uploads=0;
+  page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/files?'))uploads++;});
+  await page.goto('/lab/imports?batch='+batch.id);
+  await page.getByLabel('选择原始 PDF').setInputFiles({name:'shared.pdf',mimeType:'application/pdf',buffer:Buffer.from('not sent')});
+  await page.getByRole('button',{name:'上传原始 PDF'}).click();
+  await expect(page.getByRole('alert')).toContainText('尚未发送');
+  await expect(page.getByText(/已保存 1 份 PDF/)).toHaveCount(0);
+  await expect(page.getByText(/待上传 1 份/)).toBeVisible();
+  expect(uploads).toBe(0);
+});
