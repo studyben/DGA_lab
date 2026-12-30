@@ -22,6 +22,17 @@ const unavailableMessages: Record<string, string> = {
   report_not_current: '当前报告已失效，请撤回并重新定稿。',
 };
 
+function isGenerating(state:ReportState) {
+  return state === 'QUEUED' || state === 'GENERATING';
+}
+
+function stateLabel(report:ReportStatus) {
+  if (report.state === 'READY') return '已生成';
+  if (report.state === 'FAILED') return '生成失败';
+  if (isGenerating(report.state)) return '生成中';
+  return report.unavailable_reason === 'report_not_requested' ? '未请求' : '不可生成';
+}
+
 function stateMessage(report: ReportStatus) {
   if (report.state === 'UNAVAILABLE') {
     return unavailableMessages[report.unavailable_reason ?? ''] ?? '当前没有可用报告。';
@@ -89,7 +100,7 @@ export function ReportPage() {
       if (!mounted.current || controller.signal.aborted) return;
       setBarcode(current.barcode);
       setReport(current);
-      if (current.state === 'QUEUED' || current.state === 'GENERATING') schedule(current.barcode);
+      if (isGenerating(current.state)) schedule(current.barcode);
     } catch (failure) {
       if (!controller.signal.aborted && mounted.current) {
         setReport(null);
@@ -123,7 +134,7 @@ export function ReportPage() {
       const current: ReportStatus = await response.json();
       if (controller.signal.aborted) return;
       setReport(current); pollCount.current = 0;
-      if (current.state === 'QUEUED' || current.state === 'GENERATING') schedule(current.barcode);
+      if (isGenerating(current.state)) schedule(current.barcode);
     } catch (failure) {
       if (!controller.signal.aborted) {
         setReport(null);
@@ -155,13 +166,13 @@ export function ReportPage() {
     {(report || error) && <section className="report-result-panel" aria-live="polite">
       {error && <p role="alert" className="report-error">{error}</p>}
       {report && <>
-        <div className="report-result-heading"><div><span className="step">02 / {report.trace ? '系统汇总报告' : '报告状态'}</span><h2>{report.barcode}</h2></div><span className={`report-state ${report.unavailable_reason === 'report_not_requested' ? 'unrequested' : report.state.toLowerCase()}`}>{report.state === 'READY' ? '已生成' : report.state === 'FAILED' ? '生成失败' : report.state === 'UNAVAILABLE' ? (report.unavailable_reason === 'report_not_requested' ? '未请求' : '不可生成') : '生成中'}</span></div>
+        <div className="report-result-heading"><div><span className="step">02 / {report.trace ? '系统汇总报告' : '报告状态'}</span><h2>{report.barcode}</h2></div><span className={`report-state ${report.unavailable_reason === 'report_not_requested' ? 'unrequested' : report.state.toLowerCase()}`}>{stateLabel(report)}</span></div>
         <p role="status">{stateMessage(report)}</p>
         {report.summary_key && report.unavailable_reason === 'report_not_requested' && can('laboratory.finalize') &&
           <button type="button" className="primary-action" disabled={busy} onClick={() => void submit('summary')}>生成系统汇总报告</button>}
         {report.generated_at && <p className="report-meta">生成时间：{new Date(report.generated_at).toLocaleString('zh-CN')}</p>}
         {report.state === 'FAILED' && can('laboratory.finalize') && <button type="button" className="primary-action" disabled={busy} onClick={() => void submit('retry')}>重新生成报告</button>}
-        {report.state === 'READY' && report.summary_key && <SummaryFile key={report.summary_key} barcode={report.barcode} summaryKey={report.summary_key}/>}
+        {report.state === 'READY' && report.summary_key && <SummaryFile key={report.summary_key} barcode={report.barcode} summaryKey={report.summary_key} onStale={() => void load(report.barcode)}/>}
         {report.state === 'READY' && !report.summary_key && <>
           <div className="report-actions"><a className="button" href={downloadUrl}>下载 PDF</a><a href={inlineUrl} target="_blank" rel="noreferrer">在新窗口打开</a></div>
           <iframe className="report-preview" src={inlineUrl} title="中文检测报告预览" />

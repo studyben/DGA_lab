@@ -63,8 +63,8 @@ export function OriginalReports({barcode,files,title='原始报告'}:{barcode:st
   </div>;
 }
 
-export function SummaryFile({barcode,summaryKey}:{barcode:string;summaryKey:string}){
-  const {open,loading,viewer}=usePdf('系统汇总',summaryKey);
+export function SummaryFile({barcode,summaryKey,onStale}:{barcode:string;summaryKey:string;onStale:()=>void}){
+  const {open,loading,viewer}=usePdf('系统汇总',summaryKey,onStale);
   const url='/api/laboratory/reports/by-barcode/'+encodeURIComponent(barcode)+'/file';
   return <div className="original-reports">
     <div className="report-actions">
@@ -75,7 +75,7 @@ export function SummaryFile({barcode,summaryKey}:{barcode:string;summaryKey:stri
   </div>;
 }
 
-function usePdf(label:string,summaryKey?:string){
+function usePdf(label:string,summaryKey?:string,onStale?:()=>void){
   const [preview,setPreview]=useState<Uint8Array>();
   const [error,setError]=useState('');
   const [loading,setLoading]=useState('');
@@ -92,6 +92,7 @@ function usePdf(label:string,summaryKey?:string){
       const response=await fetch(url+'?'+params,{
         cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(45000)])});
       if(!response.ok){
+        if(response.status===409 && onStale && !controller.signal.aborted) return onStale();
         if(response.status===409)throw new Error('报告已失效，请重新查询条码。');
         if(response.status===403)throw new Error('当前账号无权读取此报告。');
         throw parseImportError(await response.json().catch(()=>null),response.status);

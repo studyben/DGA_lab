@@ -154,9 +154,9 @@ test('补传共享 PDF，重新校验后按条码预览、下载并提示会话�
     headers:{Origin:new URL(baseURL!).origin,'X-CSRF-Token':session.csrf_token},data:{reason:'资料复核'}});
   expect(withdrawn.ok()).toBeTruthy();
   await page.getByRole('button',{name:'下载系统汇总'}).click();
-  await expect(page.getByRole('alert')).toContainText('已失效');
+  await expect(page.getByText('报告已生成，可在线预览或下载。')).toHaveCount(0);
   await expect(page.getByLabel('系统汇总 PDF 第 1 页')).toHaveCount(0);
-  await page.reload();
+  await expect(page.getByRole('button',{name:'下载系统汇总'})).toHaveCount(0);
   await expect(page.getByText('检测尚未整体定稿，无法生成报告。')).toBeVisible();
   await expect(page.getByRole('button',{name:'生成系统汇总报告'})).toHaveCount(0);
   await page.getByRole('button',{name:'预览 shared.pdf'}).click();
