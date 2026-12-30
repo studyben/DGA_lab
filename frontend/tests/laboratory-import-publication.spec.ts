@@ -12,7 +12,8 @@ async function fixture(page:Page,baseURL:string|undefined,withReport=false){
   expect(method.status()).toBe(201);const mid=(await method.json()).id;
   const name='Synthetic external laboratory '+randomUUID();
   const candidates=await (await page.request.get(root+'/sources?exact_name='+encodeURIComponent(name))).json();
-  const created=await page.request.post(root,{headers:{...headers,'Idempotency-Key':randomUUID()},data:{input_format:'CSV_PAIR',purpose:'HISTORICAL',source_labs:[{key:'LAB_A',decision:'NEW',proposed_name:name,source_kind:'THIRD_PARTY',reason:'Isolated browser fixture',confirm_distinct:true,candidate_digest:candidates.candidate_digest}]}});
+  // The production proxy must forward this POST directly, including its body.
+  const created=await page.request.post(root,{maxRedirects:0,headers:{...headers,'Idempotency-Key':randomUUID()},data:{input_format:'CSV_PAIR',purpose:'HISTORICAL',source_labs:[{key:'LAB_A',decision:'NEW',proposed_name:name,source_kind:'THIRD_PARTY',reason:'Isolated browser fixture',confirm_distinct:true,candidate_digest:candidates.candidate_digest}]}});
   expect(created.status()).toBe(201);const batch=(await created.json()).batch;
   const rows=Array.from({length:21},(_,i)=>({source_lab_key:'LAB_A',report_filenames:withReport&&i<2?'["shared.pdf"]':'',external_sample_id:'S'+String(i+1).padStart(3,'0'),sampled_at:'2025-06-01T12:00:00Z',sampling_context:'SITE',formal_asset_id:'40000000-0000-0000-0000-000000000002',physical_received:'FALSE',container_count:'0',source_note:'Historical external original'}));
   const tests=rows.map(s=>({source_lab_key:'LAB_A',external_sample_id:s.external_sample_id,external_test_id:'T1',test_type:'MOISTURE',measured_at:'2025-06-02T12:00:00Z',method_version_id:mid,result_value:'1.23',result_qualifier:'EQ',result_unit:'TEST-UNIT'}));
