@@ -10,7 +10,7 @@ export type QaCheck = { code: string; label: string; instructions: string };
 export type QaResult = QaCheck & { status: 'PASS' | 'FAIL' | 'NOT_RUN'; note: string };
 export type MethodDraft = {
   test_type: TestType; display_name: string; version_label: string; standard_reference: string | null;
-  fields: FieldConfig[]; qa_checks: QaCheck[];
+  import_pdf_required?: boolean; fields: FieldConfig[]; qa_checks: QaCheck[];
 };
 export type CatalogMethod = { id: string; is_active: boolean; configuration: MethodDraft | null } & Omit<MethodDraft, 'fields' | 'qa_checks'>;
 export type Instrument = { id: string; code: string; name: string; model: string | null; serial_number: string | null; status: 'ACTIVE' | 'OUT_OF_SERVICE' | 'RETIRED' };

@@ -43,6 +43,14 @@ export function forgetIntent(actor:string){
   catch{throw new Error('无法清除已确认的恢复请求，请检查会话存储后重试。');}
 }
 export async function fileMetadata(file:File,batch:string,role:FileRole):Promise<UploadMetadata>{
+  if(role==='PDF'){
+    if(!file.size||file.size>20_000_000)throw new Error('每份 PDF 应大于 0 且不超过 20 MB。');
+    if(!/^.+\.pdf$/i.test(file.name)||file.name.trim()!==file.name||[...file.name].length>255||
+       /[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}]/u.test(file.name)||file.type&&file.type!=='application/pdf')
+      throw new Error('请选择有效的 PDF 文件，文件名不能含路径或控制字符。');
+    return {batch_id:batch,role,filename:file.name,byte_size:file.size,content_type:'application/pdf',
+      sha256:hashBytes(new Uint8Array(await file.arrayBuffer()))};
+  }
   if(!file.size||file.size>10*1024*1024)throw new Error('原件须为非空文件，且每份不超过 10 MiB。');
   const content_type=role==='WORKBOOK'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'text/csv';
   const suffix=role==='WORKBOOK'?'.xlsx':'.csv';

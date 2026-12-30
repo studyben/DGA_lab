@@ -15,6 +15,7 @@ from .errors import LaboratoryError
 from .import_contracts import PublicationPreviewInput,PublishImport
 from .import_jobs import ValidationJobs
 from .import_tables import read_xlsx_tables,read_csv_pair,ImportFileError
+from .import_pdf import is_pdf, fits_limits
 from .import_validation import validate_tables
 from .import_materialization import materialize,submission
 from .public import SampleRegistry
@@ -71,13 +72,19 @@ class Publication:
             self.o._authorize(c,actor)
             batch=self.o._locked(c,batch_id)
             snapshot=ValidationJobs(self.o).snapshot(c,batch)
+        if not fits_limits([f for f in snapshot['files'] if f['role']=='PDF']):
+            fail('pdf_batch_limit',413)
         content={}
         for file in snapshot['files']:
             try: data=self.o.files.get(object_key=file['object_key'])
             except Exception: fail('object_storage_unavailable',503)
             if not isinstance(data,bytes) or len(data)!=file['byte_size'] or sha256(data).hexdigest()!=file['sha256']:
                 fail('import_original_integrity_failed',503)
-            content[file['role']]=(file['id'],data)
+            if file['role']=='PDF':
+                if not is_pdf(data): fail('import_original_integrity_failed',503)
+                del data
+            else:
+                content[file['role']]=(file['id'],data)
         try:
             if snapshot['input_format']=='XLSX':
                 fid,data=content['WORKBOOK'];tables=read_xlsx_tables(data,file_id=fid)
@@ -123,7 +130,9 @@ class Publication:
             local_warnings=[dict(id=i['id'],code=i['id'],message=i['message']) for r in [row,*tests] for i in r['issues'] if i['severity']=='WARNING']
             context=None
             if p['temporal']['sampled_at']['precision']!='INSTANT': errors.append('complete_timestamp_required')
-            if p['reports']: errors.append('source_pdf_not_supported')
+            declared={r['filename'] for r in p['reports']}
+            evidence_files=[{k:v for k,v in f.items() if k!='object_key'} for f in snapshot['files']
+                            if f['role']!='PDF' or f['filename'] in declared]
             if p.get('asset') and p['temporal']['sampled_at']['utc_instant']:
                 try:
                     context=assets.resolve_sampling_context(actor,UUID(p['asset']['id']),sampled_at=datetime.fromisoformat(p['temporal']['sampled_at']['utc_instant']))
@@ -143,11 +152,15 @@ class Publication:
             mapping=c.execute(text('''SELECT * FROM laboratory_import_sample_sources
                 WHERE source_lab_id=:source AND external_sample_id=:external'''),
                 dict(source=row['source_lab_id'],external=row['external_sample_id'])).mappings().first()
-            publication=c.execute(text('SELECT oil_sample_id FROM laboratory_import_publications WHERE batch_id=:batch AND row_id=:row'),
+            publication=c.execute(text('SELECT oil_sample_id,source_evidence FROM laboratory_import_publications WHERE batch_id=:batch AND row_id=:row'),
                 dict(batch=batch['id'],row=row['id'])).mappings().first()
             if publication and (mapping is None or publication['oil_sample_id'] != mapping['oil_sample_id']):
                 errors.append('published_row_identity_conflict')
             target=None;target_evidence=None;outcome='NEW';current_tests=[]
+            if publication:
+                prior=publication['source_evidence']
+                if {f['id'] for f in prior['files'] if f['role']=='PDF'} != {f['id'] for f in evidence_files if f['role']=='PDF'}:
+                    errors.append('published_pdf_conflict')
             if mapping:
                 target=dict(c.execute(text('SELECT * FROM oil_samples WHERE id=:id FOR UPDATE'),{'id':mapping['oil_sample_id']}).mappings().one())
                 methods=self.bench._methods(c,target['id'])
@@ -164,7 +177,7 @@ class Publication:
             warnings.extend(local_warnings)
             prepared.append(dict(row=row,tests=tests,context=context,source=sources.get(row['source_lab_id']),
                 content_digest=content,target=target,outcome=outcome,warning_ids=warning_ids,target_evidence=target_evidence,
-                files=[{k:v for k,v in f.items() if k!='object_key'} for f in snapshot['files']]))
+                files=evidence_files))
             public.append(dict(row_id=row['id'],external_sample_id=row['external_sample_id'],outcome=outcome,
                 sample_id=str(target['id']) if target else None,barcode=target['barcode_value'] if target else None,
                 test_count=len(tests),errors=sorted(set(errors)),warning_ids=warning_ids,current_tests=current_tests))

@@ -38,7 +38,7 @@ EXPLANATIONS = {
     'sampling_context':'SITE / REPAIR_CENTER / OTHER；未知留空待核对。',
     'physical_received':'TRUE/FALSE，明确是否收到实物；不从日期自动判断。',
     'container_count':'未收实物空或0；收到则真实1–20；暂存不创建容器。',
-    'report_filenames':'可空或JSON数组（最多100文件名，每名255）；拒绝路径，仅声明PDF，文件始终未提供。',
+    'report_filenames':'可空或JSON数组（最多100文件名，每名255）；拒绝路径，按完整文件名区分大小写关联原始 PDF。',
     'test_type':'DGA / MOISTURE / BREAKDOWN_VOLTAGE；未知类型仍须保留原行。',
     'source_method':'原始方法文本<=160；不猜ASTM兼容性。',
     'source_method_version':'来源方法版本原文<=80；不自动关联系统版本。',
@@ -64,7 +64,7 @@ def instructions(example):
     return dict(version=1, format='LABORATORY', example_is_synthetic=example,
         columns=dict(samples=list(SAMPLE_COLUMNS), tests=list(TEST_COLUMNS)), fields=fields,
         rules=[
-            '仅暂存资料，不创建正式油样、检测、容器或有效结果；PDF仅声明未提供。',
+            '仅暂存资料，不创建正式油样、检测、容器或有效结果；已声明的 PDF 需逐份上传并重新校验。',
             'DGA每行完整H2/CH4/C2H2/C2H4/C2H6/CO/CO2；微水/击穿用result三列，复测另行。',
             '两份CSV同批UTF-8提交；所有表头必须完整，不能映射任意第三方列。',
             '500油样/2000完整检测；XLSX10MiB；每CSV10MiB、两份20MiB；展开50MiB/200成员/150000单元格。',

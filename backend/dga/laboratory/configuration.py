@@ -78,6 +78,7 @@ class MethodVersionInput(ConfigInput):
     version_label: str = Field(min_length=1, max_length=80)
     standard_reference: str | None = Field(default=None, min_length=1, max_length=160)
     fields: tuple[FieldConfiguration, ...]
+    import_pdf_required: bool = False
     qa_checks: tuple[QaCheck, ...] = Field(default=(), max_length=20)
 
     @model_validator(mode='after')

@@ -1,6 +1,6 @@
 export type InputFormat='XLSX'|'CSV_PAIR';
 export type Purpose='HISTORICAL'|'DAILY';
-export type FileRole='WORKBOOK'|'SAMPLES'|'TESTS';
+export type FileRole='PDF'|'WORKBOOK'|'SAMPLES'|'TESTS';
 export type SourceLab={id:string;display_name:string;source_kind:'IN_HOUSE'|'THIRD_PARTY'};
 export type SourceDecision={key:string;reason:string}&(
   {decision:'NEW';proposed_name:string;source_kind:SourceLab['source_kind'];confirm_distinct:true;candidate_digest:string}|
@@ -30,8 +30,8 @@ export type Receipt={operation:Operation;file:OriginalFile;batch_revision:number
 export type MutationResult={operation:Operation;batch:Batch};
 
 
-export type DurableInputRejection=Operation&{state:'REJECTED';action:'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH';batch_id:null;
-  result:{code:'invalid_import_input';status:422;details:null};error_code:null};
+export type DurableInputRejection=Operation&{state:'REJECTED';action:'RECEIVE'|'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH';batch_id:null;
+  result:{code:string;status:number;details:null};error_code:null};
 
 
 
@@ -42,7 +42,7 @@ export type ValidationJob={id:string;batch_id:string;input_revision:number;state
   phase:string;progress_done:number;progress_total:number;attempt:number;error_code:string|null;
   created_at:string;started_at:string|null;completed_at:string|null;validation_as_of?:string|null;
   catalog_fingerprint?:string|null;file_issue_count?:number};
-export type ValidationSummary={sample_count?:number;test_count?:number;unassigned_test_count?:number;
+export type ValidationSummary={missing_pdf_count?:number;matched_pdf_count?:number;unreferenced_pdfs?:string[];sample_count?:number;test_count?:number;unassigned_test_count?:number;
   error_count?:number;warning_count?:number;checked_sample_count?:number;last_job_id?:string;input_revision?:number};
 export type TemporalEvidence={raw:unknown;precision:'DATE'|'INSTANT'|'MISSING'|'UNRESOLVED';business_date:string|null;
   local_time:string|null;source_timezone:string|null;explicit_offset:string|null;utc_instant:string|null;issue_codes:string[]};
@@ -52,7 +52,7 @@ export type StagedIssue={version:1;id:string;code:string;severity:Severity;file_
   raw_value:unknown;message:string;suggestion:string;sample_row_id?:string|null;
   sample_page?:number|null;test_page?:number|null;unassigned_page?:number|null};
 export type ParsedEvidence={temporal?:Record<string,TemporalEvidence>;measurements?:Record<string,MeasurementEvidence>;
-  reports?:{filename:string;state:'DECLARED_NOT_PROVIDED'}[];source_evidence?:Record<string,unknown>;
+  reports?:{filename:string;state:'MATCHED'|'DECLARED_NOT_PROVIDED'}[];source_evidence?:Record<string,unknown>;
   asset?:Record<string,unknown>|null;[key:string]:unknown};
 export type StagedRow={id:string;file_id:string;batch_id:string;sheet:'油样信息'|'检测结果';row_number:number;
   raw_values:Record<string,unknown>;raw_cell_types:Record<string,string>;overrides:Record<string,unknown>;

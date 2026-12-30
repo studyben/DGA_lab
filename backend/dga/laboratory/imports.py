@@ -267,7 +267,7 @@ class LaboratoryImports:
                 FROM lab_import_batches b CROSS JOIN LATERAL (
                     SELECT count(*) FILTER(WHERE state='RECEIVED') AS received_file_count,
                         count(*) FILTER(WHERE active AND state='RECEIVED') AS active_file_count,
-                        coalesce(array_agg(role::text ORDER BY role) FILTER(WHERE active AND state='RECEIVED'),
+                        coalesce(array_agg(role::text ORDER BY role) FILTER(WHERE role <> 'PDF' AND active AND state='RECEIVED'),
                                  ARRAY[]::text[]) AS roles
                     FROM lab_import_files WHERE batch_id=b.id
                 ) f"""+where+""")
@@ -310,11 +310,11 @@ class LaboratoryImports:
     @staticmethod
     def _manifest(c, batch):
         rows = [dict(x) for x in c.execute(text('''SELECT id,role,filename,byte_size,sha256
-            FROM lab_import_files WHERE batch_id=:id AND active AND state='RECEIVED' ORDER BY role'''),
+            FROM lab_import_files WHERE batch_id=:id AND active AND state='RECEIVED' ORDER BY role,id'''),
             {'id': batch['id']}).mappings()]
         required = {'WORKBOOK'} if batch['input_format'] == 'XLSX' else {'SAMPLES', 'TESTS'}
-        roles = {x['role'] for x in rows}
-        return rows, ('COMPLETE' if roles == required else 'PARTIAL' if rows else 'EMPTY')
+        roles = {x['role'] for x in rows if x['role'] != 'PDF'}
+        return rows, ('COMPLETE' if roles == required else 'PARTIAL' if roles else 'EMPTY')
 
     @staticmethod
     def _file(c, batch_id, file_id):

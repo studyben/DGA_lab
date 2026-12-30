@@ -4,7 +4,7 @@ const root='/api/laboratory/imports';
 const sampleColumns='source_lab_key,source_lab_name,external_sample_id,source_site_name,source_whole_unit_serial,source_transformer_serial,formal_asset_id,system_asset_number,sampled_at,sampled_timezone,sampling_context,physical_received,received_at,received_timezone,container_count,report_filenames,notes,source_note'.split(',');
 const testColumns='source_lab_key,external_sample_id,external_test_id,test_type,measured_at,measured_timezone,source_method,source_method_version,method_version_id,report_selected,source_instrument,source_analyst,source_qa,h2_value,h2_qualifier,h2_unit,ch4_value,ch4_qualifier,ch4_unit,c2h2_value,c2h2_qualifier,c2h2_unit,c2h4_value,c2h4_qualifier,c2h4_unit,c2h6_value,c2h6_qualifier,c2h6_unit,co_value,co_qualifier,co_unit,co2_value,co2_qualifier,co2_unit,result_value,result_qualifier,result_unit,notes,source_note'.split(',');
 const csv=(columns:string[],rows:Record<string,string>[])=>Buffer.from([columns,...rows.map(r=>columns.map(k=>r[k]??''))].map(row=>row.map(v=>'"'+v.replaceAll('"','""')+'"').join(',')).join('\r\n'));
-async function fixture(page:Page,baseURL:string|undefined){
+async function fixture(page:Page,baseURL:string|undefined,withReport=false){
   const login=await page.request.post('/api/auth/login',{headers:{Origin:new URL(baseURL!).origin},data:{username:'browser-admin',password:'Browser changed passphrase 84!'}});
   expect(login.ok()).toBeTruthy();const session=await login.json();
   const headers={Origin:new URL(baseURL!).origin,'X-CSRF-Token':session.csrf_token};
@@ -14,7 +14,7 @@ async function fixture(page:Page,baseURL:string|undefined){
   const candidates=await (await page.request.get(root+'/sources?exact_name='+encodeURIComponent(name))).json();
   const created=await page.request.post(root,{headers:{...headers,'Idempotency-Key':randomUUID()},data:{input_format:'CSV_PAIR',purpose:'HISTORICAL',source_labs:[{key:'LAB_A',decision:'NEW',proposed_name:name,source_kind:'THIRD_PARTY',reason:'Isolated browser fixture',confirm_distinct:true,candidate_digest:candidates.candidate_digest}]}});
   expect(created.status()).toBe(201);const batch=(await created.json()).batch;
-  const rows=Array.from({length:21},(_,i)=>({source_lab_key:'LAB_A',external_sample_id:'S'+String(i+1).padStart(3,'0'),sampled_at:'2025-06-01T12:00:00Z',sampling_context:'SITE',formal_asset_id:'40000000-0000-0000-0000-000000000002',physical_received:'FALSE',container_count:'0',source_note:'Historical external original'}));
+  const rows=Array.from({length:21},(_,i)=>({source_lab_key:'LAB_A',report_filenames:withReport&&i<2?'["shared.pdf"]':'',external_sample_id:'S'+String(i+1).padStart(3,'0'),sampled_at:'2025-06-01T12:00:00Z',sampling_context:'SITE',formal_asset_id:'40000000-0000-0000-0000-000000000002',physical_received:'FALSE',container_count:'0',source_note:'Historical external original'}));
   const tests=rows.map(s=>({source_lab_key:'LAB_A',external_sample_id:s.external_sample_id,external_test_id:'T1',test_type:'MOISTURE',measured_at:'2025-06-02T12:00:00Z',method_version_id:mid,result_value:'1.23',result_qualifier:'EQ',result_unit:'TEST-UNIT'}));
   for(const [role,columns,data] of [['SAMPLES',sampleColumns,rows],['TESTS',testColumns,tests]] as const){
     const response=await page.request.post(root+'/'+batch.id+'/files?role='+role+'&filename='+role+'.csv',{headers:{...headers,'Idempotency-Key':randomUUID(),'Content-Type':'text/csv'},data:csv(columns,data)});expect(response.status()).toBe(201);
@@ -86,4 +86,42 @@ test('分析员明确看到只能导入未定稿油样',async({page,baseURL})=>{
   await page.getByRole('checkbox',{name:'选择完整油样 S001',exact:true}).check();
   await panel.getByRole('button',{name:'预览发布结果',exact:true}).click();
   await expect(panel.getByRole('checkbox',{name:'确认导入为未定稿：暂不进入趋势和健康分析，不生成报告。'})).toBeEnabled();
+});
+
+test('补传共享 PDF，重新校验后按条码预览、下载并提示会话失效', async ({page,baseURL})=>{
+  test.setTimeout(90000);
+  const batch=await fixture(page,baseURL,true);
+  await page.goto('/lab/imports?batch='+batch.id);
+  await expect(page.getByText('待补传 1 份',{exact:false})).toBeVisible();
+  const doc=await page.context().newPage();
+  await doc.setContent('<h1>Original report for S001 and S002</h1>');
+  const buffer=await doc.pdf();
+  await doc.close();
+  await page.getByLabel('选择原始 PDF').setInputFiles(['shared.pdf','extra.pdf'].map(name=>({name,buffer,mimeType:'application/pdf'})));
+  await page.getByRole('button',{name:'上传原始 PDF'}).click();
+  await expect(page.getByText('已保存 2 份 PDF，请重新校验暂存资料。')).toBeVisible();
+  await page.getByRole('button',{name:'校验暂存资料',exact:true}).click();
+  await expect(page.getByText('未被引用的 PDF：extra.pdf')).toBeVisible({timeout:45000});
+  for(const name of ['S001','S002'])await page.getByRole('checkbox',{name:'选择完整油样 '+name,exact:true}).check();
+  const panel=page.getByRole('region',{name:'发布完整油样'});
+  await panel.getByLabel('发布后状态').selectOption('FINALIZE');
+  await panel.getByRole('button',{name:'预览发布结果'}).click();
+  await expect(panel.getByRole('button',{name:'确认发布所选油样'})).toBeVisible();
+  for(const box of await panel.getByRole('checkbox').all())await box.check();
+  await panel.getByRole('button',{name:'确认发布所选油样'}).click();
+  const receipt=page.getByRole('region',{name:'正式导入结果'});
+  await expect(receipt.getByRole('link')).toHaveCount(2);
+  const barcode=await receipt.getByRole('link').first().textContent();
+  await page.goto('/lab/reports?barcode='+barcode);
+  await expect(page.getByText('extra.pdf')).toHaveCount(0);
+  await page.getByRole('button',{name:'预览 shared.pdf'}).click();
+  await expect(page.getByLabel('原始 PDF 第 1 页')).toBeVisible();
+  const pending=page.waitForEvent('download');
+  await page.getByRole('button',{name:'下载 shared.pdf'}).click();
+  const file=await pending;
+  expect(file.suggestedFilename()).toBe('shared.pdf');
+  expect((await import('node:fs')).readFileSync(await file.path())).toEqual(buffer);
+  await page.context().clearCookies();
+  await page.getByRole('button',{name:'下载 shared.pdf'}).click();
+  await expect(page.getByRole('alert')).toContainText('登录已失效');
 });

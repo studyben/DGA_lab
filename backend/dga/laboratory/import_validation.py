@@ -7,6 +7,7 @@ from decimal import Decimal,InvalidOperation
 from uuid import UUID,uuid5
 from dga.assets.public import AssetQueryError
 from dga.shared.auth.public import IdentityError
+from .import_pdf import MAX_PDFS, safe_pdf_name
 from .import_time import decode_time
 
 FIELDS={'DGA':('H2','CH4','C2H2','C2H4','C2H6','CO','CO2'),
@@ -137,6 +138,8 @@ def numeric(row,prefix,configuration=None,*,gas=False):
 
 
 def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
+    pdfs={f['filename'] for f in snapshot.get('files',[]) if f['role']=='PDF'}
+    referenced=set()
     bindings={x['source_lab_key']:x for x in snapshot['bindings']}
     methods={str(x['id']):x for x in catalog['methods']}
     active_types={x['code'] for x in catalog['types'] if x['is_active']}
@@ -211,13 +214,19 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
         if not empty(reports):
             try:
                 names=json.loads(reports)
-                if (not isinstance(names,list) or len(names)>100 or len(set(names))!=len(names)
-                    or any(not isinstance(n,str) or not 1<=len(n)<=255 or not n.lower().endswith('.pdf')
-                           or any(ord(ch)<32 or ch in '/\\:' for ch in n) for n in names)):
+                if (not isinstance(names,list) or len(names)>MAX_PDFS
+                        or not all(safe_pdf_name(n) for n in names) or len(set(names))!=len(names)):
                     raise ValueError()
-                p['reports']=[dict(filename=n,state='DECLARED_NOT_PROVIDED') for n in names]
-                if names: issue(row,'report_file_not_provided','report_filenames',severity='WARNING',evidence=names)
-            except (ValueError,TypeError): issue(row,'report_filename_invalid','report_filenames')
+                referenced.update(names)
+                p['reports']=[dict(filename=n, state='MATCHED' if n in pdfs else 'DECLARED_NOT_PROVIDED')
+                              for n in names]
+                missing=[n for n in names if n not in pdfs]
+                if missing:
+                    issue(row,'report_file_not_provided','report_filenames',evidence=missing,
+                          message='请补传文件名完全一致的原始 PDF：'+'、'.join(missing))
+            except (ValueError,TypeError):
+                issue(row,'report_filename_invalid','report_filenames',
+                      message='请用 JSON 数组填写完整 PDF 文件名，不含路径或重复名称。')
         asset_id=v.get('formal_asset_id');number=v.get('system_asset_number')
         p['asset']=None
         if empty(asset_id) and empty(number):
@@ -310,7 +319,12 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
     for sample in samples:
         related=[x for x in tests if x['sample_row_id']==sample['id']]
         by_type=defaultdict(list)
-        for row in related: by_type[row['parsed_values']['test_type']].append(row)
+        for row in related:
+            by_type[row['parsed_values']['test_type']].append(row)
+            method=methods.get(row['parsed_values'].get('method_version_id')) or {}
+            if (method.get('configuration') or {}).get('import_pdf_required') and not sample['parsed_values']['reports']:
+                issue(row,'method_pdf_required','method_version_id',
+                      message='此方法要求原始 PDF，请在油样信息中声明文件名并上传。')
         if not related: issue(sample,'test_required')
         for kind,group in by_type.items():
             selected=[x for x in group if x['parsed_values']['report_selected'] is True]
@@ -344,6 +358,9 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
         checked_sample_count=sum(x['parsed_values']['checked'] for x in samples),purpose=snapshot['purpose'],capture_channel='BULK',
         source_origin=('MIXED' if len({x['source_kind'] for x in snapshot['bindings']})>1 else
                        next(iter({x['source_kind'] for x in snapshot['bindings']}),'UNCONFIRMED')))
+    if pdfs or referenced:
+        summary.update(unreferenced_pdfs=sorted(pdfs-referenced), matched_pdf_count=len(pdfs & referenced),
+                       missing_pdf_count=len(referenced-pdfs))
     return dict(rows=rows,file_issues=[],summary=summary,
         context=dict(format_version=1,catalog_fingerprint=hashlib.sha256(json.dumps(catalog,sort_keys=True,default=str).encode()).hexdigest(),
             type_settings=catalog['types'],methods=[m for m in catalog['methods'] if str(m['id']) in
