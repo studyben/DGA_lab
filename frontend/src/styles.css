@@ -532,3 +532,10 @@ footer {
   .barcode-label { box-shadow: none; }
   .no-print { display: none !important; }
 }
+
+.original-reports { min-width: 0; overflow-wrap: anywhere; }
+.original-reports .report-actions { flex-wrap: wrap; margin: 10px 0; align-items: center; }
+.original-reports button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.original-reports canvas { border: 1px solid #d8dee7; border-radius: 8px; }
+.lab-import fieldset.lab-import-review { min-width: 0; overflow-wrap: anywhere; }
+.lab-import fieldset.lab-import-review code { display: inline; }

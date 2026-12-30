@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '../../Auth';
 import {previewPublication} from './importApi';
 import type {Batch,PublicationCommand,PublicationReview,PublicationTarget} from './importTypes';
-const blockers:Record<string,string>={complete_timestamp_required:'需要明确的采样与检测时刻',verified_context_required:'尚未确认采样时资产上下文',sampling_context_mismatch:'采样位置与资产历史不一致',source_pdf_not_supported:'包含 PDF 声明，须等待原始报告附件功能',source_record_conflict:'同一来源编号的业务内容不同，不会覆盖原记录',published_row_identity_conflict:'此行已发布，不可改换来源身份',report_selection_required:'同类型多次检测须选择一项结果',report_selection_conflict:'同类型仅可采用一项结果'};
+const blockers:Record<string,string>={complete_timestamp_required:'需要明确的采样与检测时刻',verified_context_required:'尚未确认采样时资产上下文',sampling_context_mismatch:'采样位置与资产历史不一致',report_file_not_provided:'请补传已声明的原始 PDF 并重新校验',method_pdf_required:'所选方法必须附原始 PDF',published_pdf_conflict:'无法替换已发布油样的原始 PDF',report_filename_invalid:'请核对原始 PDF 文件名',source_record_conflict:'同一来源编号的业务内容不同，不会覆盖原记录',published_row_identity_conflict:'此行已发布，不可改换来源身份',report_selection_required:'同类型多次检测须选择一项结果',report_selection_conflict:'同类型仅可采用一项结果'};
 const outcomes:Record<string,string>={NEW:'新增正式油样',SKIP:'已有相同资料，跳过',FINALIZE_EXISTING:'将已有未定稿油样整体定稿'};
 export function ImportPublication({batch,selected,locked,onClear,onPublish}:{batch:Batch;selected:string[];locked:boolean;onClear:()=>void;onPublish:(value:PublicationCommand)=>void}){
   const {session,can}=useAuth();const [target,setTarget]=useState<PublicationTarget>('OPEN');

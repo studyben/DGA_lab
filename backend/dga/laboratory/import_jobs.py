@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from dga.shared.auth.public import require_permission
 from .errors import LaboratoryError
+from .import_pdf import MAX_BATCH_PDF_BYTES, fits_limits, is_pdf
 from .import_contracts import ValidationInput, MAX_FILE_BYTES
 from .imports import dumped, digest, fail, ImportAction
 
@@ -26,8 +27,8 @@ class ValidationJobs:
         return result
 
     def snapshot(self,c,batch):
-        files=c.execute(text("""SELECT id,role,byte_size,sha256,object_key,received_at
-            FROM lab_import_files WHERE batch_id=:id AND active AND state='RECEIVED' ORDER BY role"""),
+        files=c.execute(text("""SELECT id,role,filename,byte_size,sha256,object_key,received_at
+            FROM lab_import_files WHERE batch_id=:id AND active AND state='RECEIVED' ORDER BY role,id"""),
             {'id':batch['id']}).mappings().all()
         bindings=c.execute(text("""SELECT b.source_lab_key,b.source_lab_id,s.display_name,s.source_kind
             FROM lab_import_lab_bindings b JOIN laboratory_source_labs s ON s.id=b.source_lab_id
@@ -38,7 +39,8 @@ class ValidationJobs:
         import json
         return json.loads(dumped(dict(format_version=batch['format_version'],input_format=batch['input_format'],
             purpose=batch['purpose'],source_timezone=batch['source_timezone'],
-            source_timezone_confirmed=batch['source_timezone_confirmed'],files=[dict(x) for x in files],
+            source_timezone_confirmed=batch['source_timezone_confirmed'],files=[
+                {k:v for k,v in x.items() if k!='filename' or x['role']=='PDF'} for x in files],
             bindings=[dict(x) for x in bindings],overrides={str(x['id']):x['overrides'] for x in overrides})))
 
     def status(self,c,batch):
@@ -74,7 +76,9 @@ class ValidationJobs:
                             fail('import_stale_revision',409,current_revision=batch['revision'])
                         snapshot=self.snapshot(c,batch)
                         required={'WORKBOOK'} if batch['input_format']=='XLSX' else {'SAMPLES','TESTS'}
-                        files=snapshot['files']
+                        files=[x for x in snapshot['files'] if x['role']!='PDF']
+                        if not fits_limits([x for x in snapshot['files'] if x['role']=='PDF']):
+                            fail('pdf_batch_limit',413)
                         if ({x['role'] for x in files}!=required or
                             any(not x['received_at'] or not re.fullmatch('[0-9a-f]{64}',x['sha256']) or
                                 not 0<x['byte_size']<=MAX_FILE_BYTES for x in files) or
@@ -177,7 +181,7 @@ class ValidationJobs:
     def heartbeat(self,claim,*,phase,done,total):
         from datetime import timedelta
         if (phase not in ('READING','PARSING','VALIDATING','PERSISTING') or
-            type(done) is not int or type(total) is not int or not 0<=done<=total<=52428800):
+            type(done) is not int or type(total) is not int or not 0<=done<=total<=(MAX_BATCH_PDF_BYTES + 2*MAX_FILE_BYTES if phase == "READING" else 52428800)):
             fail('invalid_import_input')
         params=dict(id=self.o._uuid(claim['job_id']),token=self.o._uuid(claim['claim_token']),
             revision=claim['input_revision'],digest=claim['manifest_digest'],phase=phase,done=done,total=total,
@@ -234,7 +238,7 @@ class ValidationJobs:
             if not authorized:
                 self._failed(c,batch,job,actor,'requester_not_authorized')
                 return dict(outcome='FAILED',error_code='requester_not_authorized')
-            allowed={x['id'] for x in job['input_snapshot']['files']}
+            allowed={x['id'] for x in job['input_snapshot']['files'] if x['role']!='PDF'}
             values=[]
             for row in sorted(rows,key=lambda r:(r['sheet']!='油样信息',r['row_number'],r['id'])):
                 if row['file_id'] not in allowed: fail('invalid_validation_result')
@@ -282,6 +286,9 @@ class ValidationJobs:
         if claim is None: return False
         snapshot=claim['snapshot']
         try:
+            if not fits_limits([x for x in snapshot['files'] if x['role']=='PDF']):
+                self.fail(claim,'file_integrity_failed')
+                return True
             total=sum(x['byte_size'] for x in snapshot['files'])
             self.heartbeat(claim,phase='READING',done=0,total=total)
             content={}
@@ -294,8 +301,14 @@ class ValidationJobs:
                 if not isinstance(data,bytes) or len(data)!=file['byte_size'] or sha256(data).hexdigest()!=file['sha256']:
                     self.fail(claim,'file_integrity_failed')
                     return True
-                content[file['role']]=(file['id'],data)
                 read+=len(data)
+                if file['role']=='PDF':
+                    if not is_pdf(data):
+                        self.fail(claim,'file_integrity_failed')
+                        return True
+                    del data
+                else:
+                    content[file['role']]=(file['id'],data)
                 self.heartbeat(claim,phase='READING',done=read,total=total)
             self.heartbeat(claim,phase='PARSING',done=0,total=0)
             try:
@@ -306,7 +319,7 @@ class ValidationJobs:
                     sid,sdata=content['SAMPLES'];tid,tdata=content['TESTS']
                     tables=read_csv_pair(sdata,tdata,sample_file_id=sid,test_file_id=tid)
                 if not any(table.rows for table in tables):
-                    raise ImportFileError('no_business_rows',file_id=snapshot['files'][0]['id'])
+                    raise ImportFileError('no_business_rows',file_id=next(iter(content.values()))[0])
             except ImportFileError as error:
                 locator=dict(file_id=error.file_id,sheet=error.sheet,row_number=error.row_number,field=error.field)
                 item=dict(id=digest(dict(code=error.code,**locator))[:24],version=1,code=error.code,severity='ERROR',

@@ -67,7 +67,7 @@ export function ConfigurationPage() {
       {tab==='methods' && <>
         <div className="config-table-wrap"><table aria-label="方法版本列表"><thead><tr><th>类型</th><th>方法</th><th>版本</th><th>ASTM 编号</th><th>状态</th><th>操作</th></tr></thead><tbody>
           {catalog.methods.filter(m => matches(m.display_name,m.version_label,m.standard_reference)).map(m => <tr key={m.id}>
-            <td>{TYPE_LABEL[m.test_type]}</td><td>{m.display_name}</td><td>{m.version_label}</td><td>{m.standard_reference ?? '待配置'}</td><td>{m.is_active?'启用':'停用'}</td>
+            <td>{TYPE_LABEL[m.test_type]}</td><td>{m.display_name}{m.configuration?.import_pdf_required&&<small> · 导入必附 PDF</small>}</td><td>{m.version_label}</td><td>{m.standard_reference ?? '待配置'}</td><td>{m.is_active?'启用':'停用'}</td>
             <td><button disabled={busy || uncertain || !can('laboratory.configure')} onClick={() => void submit(`configuration/methods/${m.id}/activation`,{is_active:!m.is_active},'PUT')}>{m.is_active?'停用':'启用'}</button></td></tr>)}
         </tbody></table></div>
         <fieldset disabled={busy || uncertain || !can('laboratory.configure')}><MethodEditor catalog={catalog} submit={submit} /></fieldset>
@@ -126,6 +126,8 @@ function MethodEditor({catalog,submit}:{catalog:Catalog;submit:Submit}) {
         {(['detection_limit','quantitation_limit','minimum','maximum'] as const).map((key,i)=><label key={key}>{['检出限','定量限','录入下限','录入上限'][i]}<input aria-label={`${f.code} ${['检出限','定量限','录入下限','录入上限'][i]}`} type="number" min="0" step="any" value={f[key] ?? ''} onChange={e=>field(index,{[key]:e.target.value||null})} /></label>)}
         <div><p>允许限定符</p>{(['EQ','ND','LT','GT'] as Qualifier[]).map(q=><label className="config-check" key={q}><input type="checkbox" checked={f.allowed_qualifiers.includes(q)} onChange={e=>field(index,{allowed_qualifiers:e.target.checked?[...f.allowed_qualifiers,q]:f.allowed_qualifiers.filter(v=>v!==q)})} />{q}</label>)}</div>
       </div></fieldset>)}</div>
+      <label className="lab-import-choice"><input type="checkbox" checked={draft.import_pdf_required??false}
+        onChange={e=>setDraft({...draft,import_pdf_required:e.target.checked})}/>批量导入时必须提供原始 PDF</label>
       <div className="config-fields"><h3>QA/QC 检查项</h3><p>配置人工检查要求；不预置科学阈值。</p>{draft.qa_checks.map((q,index)=><div className="config-row" key={index}>
         <label>检查代码<input value={q.code} pattern="[A-Z][A-Z0-9_]{0,29}" required onChange={e=>setDraft({...draft,qa_checks:draft.qa_checks.map((v,i)=>i===index?{...v,code:e.target.value}:v)})} /></label>
         <label>检查名称<input value={q.label} required maxLength={100} onChange={e=>setDraft({...draft,qa_checks:draft.qa_checks.map((v,i)=>i===index?{...v,label:e.target.value}:v)})} /></label>

@@ -1,3 +1,4 @@
+import {ReportSources} from './OriginalReports';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../Auth';
 
@@ -126,6 +127,7 @@ export function ReportPage() {
         <button className="primary-action" type="submit" disabled={busy}>{busy ? '查询中…' : '查询报告'}</button>
       </form>
     </section>
+    {report&&<ReportSources key={report.barcode} barcode={report.barcode}/>}
     {(report || error) && <section className="report-result-panel" aria-live="polite">
       {error && <p role="alert" className="report-error">{error}</p>}
       {report && <>

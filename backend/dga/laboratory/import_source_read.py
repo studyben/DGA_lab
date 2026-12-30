@@ -19,17 +19,22 @@ class PublishedSources:
                 {'id':sample['id']}).mappings().all()
             publications=json.loads(dumped([dict(r) for r in rows]))
             for publication in publications:
-                for evidence in publication['source_evidence'].get('files',[]):
-                    metadata=c.execute(text('SELECT filename,content_type FROM lab_import_files WHERE id=:id AND batch_id=:batch'),
-                        dict(id=evidence['id'],batch=publication['batch_id'])).mappings().one()
-                    evidence.update(dict(metadata))
+                files = publication['source_evidence'].get('files', [])
+                metadata = c.execute(text('''SELECT id,filename,content_type FROM lab_import_files
+                    WHERE batch_id=:batch AND id=ANY(:ids) AND state='RECEIVED' '''),
+                    dict(batch=publication['batch_id'], ids=[self.o._uuid(f['id']) for f in files])).mappings()
+                by_id = {str(f['id']): f for f in metadata}
+                for evidence in files:
+                    file = by_id.get(evidence['id'])
+                    if not file: fail('import_file_not_found',404)
+                    evidence.update(filename=file['filename'],content_type=file['content_type'])
             return json.loads(dumped(dict(provenance=sample['import_provenance'],publications=publications)))
 
     def original(self,actor,barcode,file_id):
         file_id=self.o._uuid(file_id)
         with self.o.engine.begin() as c:
             self.o.identity.authorize_current(c,actor,'laboratory.read')
-            row=c.execute(text('''SELECT f.* FROM lab_import_files f WHERE f.id=:file AND EXISTS(
+            row=c.execute(text('''SELECT f.* FROM lab_import_files f WHERE f.id=:file AND f.state='RECEIVED' AND EXISTS(
                 SELECT 1 FROM laboratory_import_publications p JOIN oil_samples s ON s.id=p.oil_sample_id,
                     jsonb_array_elements(p.source_evidence->'files') evidence
                 WHERE s.barcode_value=:barcode AND evidence->>'id'=f.id::text AND p.batch_id=f.batch_id)'''),

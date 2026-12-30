@@ -1,6 +1,11 @@
 import type {CreateInput,RevisionInput,UploadMetadata,Receipt,MutationResult,DurableInputRejection,ValidationInput,PublicationInput,PublicationCommand,PublicationReview,PublicationResult,Operation,Batch} from './importTypes';
 export const importRoot='/api/laboratory/imports';
 const messages:Record<string,string>={
+  invalid_pdf:'文件内容不符合 PDF 格式，请核对原件。',
+  pdf_batch_limit:'每批最多 100 份 PDF，合计不超过 200 MB。请拆分批次。',
+  pdf_receipt_pending:'同名文件尚未确认，请由原上传者恢复上传。',
+  pdf_name_conflict:'同名 PDF 内容不同，请更名并核对表中声明，原文件已保留。',
+  import_digest_mismatch:'文件摘要校验不一致，请重新选择正确的文件。',
   import_preview_changed:'发布依据已变化，原请求已拒绝。请查询操作结果后重新预览。',
   import_not_ready:'请先完成当前版本的校验，再预览发布结果。',
   import_publication_blocked:'所选完整油样仍有阻断问题，请核对后重新校验。',
@@ -38,7 +43,10 @@ export function parseImportError(value:unknown,status:number):ImportError {
   const proven=status===422&&code==='invalid_import_input'&&body?.disposition==='DURABLE_REJECTED'
     &&op?.state==='REJECTED'&&(op.action==='CREATE'||op.action==='REVISE'||op.action==='VALIDATE'||op.action==='PUBLISH')&&op.batch_id===null
     &&op.error_code===null&&result?.code==='invalid_import_input'&&result.status===422&&result.details===null;
-  return new ImportError(code,status,proven?op as unknown as DurableInputRejection:undefined);
+  const pdfRejected=body?.disposition==='DURABLE_REJECTED'&&op?.state==='REJECTED'&&op.action==='RECEIVE'
+    &&op.batch_id===null&&op.error_code===null&&result?.code===code&&result.status===status&&result.details===null
+    &&({invalid_pdf:415,pdf_batch_limit:413,pdf_receipt_pending:409,pdf_name_conflict:409,import_digest_mismatch:422} as Record<string,number>)[code]===status;
+  return new ImportError(code,status,proven||pdfRejected?op as unknown as DurableInputRejection:undefined);
 }
 export class ImportError extends Error {
   readonly disposition?:'DURABLE_REJECTED';
@@ -57,7 +65,7 @@ export async function readImport<T>(suffix:string,signal?:AbortSignal):Promise<T
 export async function sendImport(action:'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH',key:string,payload:CreateInput|RevisionInput|ValidationInput|PublicationCommand,batch:string|null,csrf:string):Promise<MutationResult>{
   if(action==='PUBLISH'){
     await response<PublicationResult>(await fetch(importRoot+'/'+batch+'/publications',{
-      method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),
+      method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(120000),
       headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':key},body:JSON.stringify(payload)}));
     return {operation:await readImport<Operation>('/operations/'+key),batch:await readImport<Batch>('/'+batch)};
   }
@@ -71,6 +79,7 @@ export function uploadOriginal(meta:UploadMetadata,key:string,file:File,csrf:str
     const query=new URLSearchParams({role:meta.role,filename:meta.filename});
     xhr.open('POST',importRoot+'/'+meta.batch_id+'/files?'+query);
     xhr.timeout=45000;
+    if(meta.role==='PDF')xhr.setRequestHeader('X-Content-SHA256',meta.sha256);
     xhr.setRequestHeader('Content-Type',meta.content_type);
     xhr.setRequestHeader('X-CSRF-Token',csrf);
     xhr.setRequestHeader('Idempotency-Key',key);
@@ -90,6 +99,6 @@ export function uploadOriginal(meta:UploadMetadata,key:string,file:File,csrf:str
 
 export async function previewPublication(batch:string,payload:PublicationInput,csrf:string):Promise<PublicationReview>{
   return response<PublicationReview>(await fetch(importRoot+'/'+batch+'/publication-preview',{
-    method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),
+    method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(120000),
     headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(payload)}));
 }

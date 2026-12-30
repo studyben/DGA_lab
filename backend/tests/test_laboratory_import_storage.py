@@ -75,7 +75,11 @@ def test_published_source_reopens_configured_provider_original(storage_case,form
     try:
         sample.update(sampled_at='2025-06-01T12:00:00Z',sampling_context='SITE')
         test.update(measured_at='2025-06-02T13:00:00Z')
+        from tests.test_laboratory_import_pdf import PDF
+        sample['report_filenames']='["source.pdf"]'
         originals=receive(imports,actor,batch,[sample],[test])
+        originals.append(imports.receive_file(actor,batch['id'],role='PDF',filename='source.pdf',
+            content_type='application/pdf',content=PDF,idempotency_key=str(uuid4())))
         queued(imports,actor,batch);assert imports.process_next('provider-publication')
         rows=imports.samples(actor,batch['id'])['items']
         result=publish(imports,actor,batch,preview(imports,actor,batch,rows,'FINALIZE'))

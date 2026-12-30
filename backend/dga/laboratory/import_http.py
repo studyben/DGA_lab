@@ -9,6 +9,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from dga.shared.auth.public import require_permission
+from .import_pdf import MAX_PDF_BYTES
+from .errors import LaboratoryError
 from .imports import fail
 from .import_contracts import MAX_FILE_BYTES, MAX_REQUEST_BYTES, CreateImport, ReviseImport, ValidationInput, PublicationPreviewInput, PublishImport
 
@@ -27,7 +29,7 @@ def import_router(imports, actor_dependency, mutation_actor):
         data = bytearray()
         async for part in request.stream():
             if len(data) + len(part) > limit:
-                fail('import_file_size' if limit == MAX_FILE_BYTES else 'import_request_size', 413)
+                fail('import_file_size' if limit in (MAX_FILE_BYTES, MAX_PDF_BYTES) else 'import_request_size', 413)
             data.extend(part)
         return bytes(data)
 
@@ -50,9 +52,11 @@ def import_router(imports, actor_dependency, mutation_actor):
             return JSONResponse(dict(code='invalid_import_input', disposition='DURABLE_REJECTED',
                                      operation=operation), status_code=422, headers={'Cache-Control':'no-store'})
 
-    def download(file):
+    def download(file, disposition='attachment'):
+        if file['content_type'] != 'application/pdf':
+            disposition = 'attachment'
         return Response(file['content'], media_type=file['content_type'], headers={
-            'Content-Disposition': "attachment; filename=lab-import-source; filename*=UTF-8''"+quote(file['filename'], safe=''),
+            'Content-Disposition': disposition+"; filename=lab-import-source; filename*=UTF-8''"+quote(file['filename'], safe=''),
             'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'})
 
     @router.get('/template')
@@ -115,8 +119,9 @@ def import_router(imports, actor_dependency, mutation_actor):
         return JSONResponse(call(imports.published_sources, actor, barcode),headers={'Cache-Control':'no-store'})
 
     @router.get('/published/{barcode}/files/{file_id}')
-    def published_original(barcode: str, file_id: UUID, actor=Depends(actor_dependency)):
-        return download(call(imports.published_original, actor, barcode, file_id))
+    def published_original(barcode: str, file_id: UUID, disposition: Literal['inline','attachment']='attachment',
+                           actor=Depends(actor_dependency)):
+        return download(call(imports.published_original, actor, barcode, file_id), disposition)
 
     @router.get('/{batch_id}')
     def detail(batch_id: UUID, actor=Depends(actor_dependency)):
@@ -127,13 +132,22 @@ def import_router(imports, actor_dependency, mutation_actor):
         return JSONResponse(call(imports.list_files, actor, batch_id, page=page),headers={'Cache-Control':'no-store'})
 
     @router.post('/{batch_id}/files')
-    async def receive(batch_id: UUID, request: Request, role: Literal['WORKBOOK','SAMPLES','TESTS'],
+    async def receive(batch_id: UUID, request: Request, role: Literal['WORKBOOK','SAMPLES','TESTS','PDF'],
                       filename: str=Query(min_length=1,max_length=255),
                       key: UUID=Header(alias='Idempotency-Key'), actor=Depends(mutation_actor)):
         require_permission(actor, 'laboratory.write')
-        content = await bounded(request,MAX_FILE_BYTES)
-        value = await run_in_threadpool(call,imports.receive_file,actor,batch_id,idempotency_key=str(key),
-            role=role,filename=filename,content_type=request.headers.get('content-type',''),content=content,writing=True)
+        content = await bounded(request, MAX_PDF_BYTES if role == 'PDF' else MAX_FILE_BYTES)
+        try:
+            value = await run_in_threadpool(call,imports.receive_file,actor,batch_id,idempotency_key=str(key),
+                role=role,filename=filename,content_type=request.headers.get('content-type',''),content=content,
+                expected_sha256=request.headers.get('X-Content-SHA256'),writing=True)
+        except LaboratoryError as error:
+            if role != 'PDF' or error.code not in {'pdf_name_conflict','pdf_receipt_pending',
+                    'pdf_batch_limit','invalid_pdf','import_digest_mismatch'}:
+                raise
+            operation = await run_in_threadpool(call, imports.operation, actor, key)
+            return JSONResponse(dict(code=error.code, disposition='DURABLE_REJECTED', operation=operation),
+                                status_code=error.status, headers={'Cache-Control':'no-store'})
         return JSONResponse(value,status_code=202 if value.get('in_flight') else 201,headers={'Cache-Control':'no-store'})
 
     @router.get('/{batch_id}/files/{file_id}/original')
