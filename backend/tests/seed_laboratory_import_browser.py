@@ -38,9 +38,14 @@ def prepare(settings,files,output,*,username='browser-admin',password='Browser c
                 content_type='text/csv',content=b'A independent pending original retained\n')
         except StoppedUploader:pass
         assert imports.list_files(b,batch['id'])['items'][0]['state']=='PENDING'
+        analyst_name='publication-analyst-'+uuid4().hex[:10]
+        seed_legacy_user(url,analyst_name,'Publication analyst fixture',initial,['analyst'])
+        analyst_login=identity.login(analyst_name,initial)
+        identity.change_password(analyst_login.token,initial,changed)
         output=Path(output);output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(dict(batch_url='/lab/imports?batch='+str(batch['id']),
-            b=dict(username=username,password=password),a_username=a_name,a_key=key)),encoding='utf-8')
+            b=dict(username=username,password=password),a_username=a_name,a_key=key,
+            analyst=dict(username=analyst_name,password=changed))),encoding='utf-8')
     finally:engine.dispose()
 
 

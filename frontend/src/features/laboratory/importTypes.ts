@@ -15,12 +15,12 @@ export type OriginalFile={id:string;batch_id:string;role:FileRole;state:'PENDING
 export type Binding={source_lab_key:string;source_lab_id:string;display_name:string;source_kind:SourceLab['source_kind'];
   reason:string;confirmed_by:string;confirmed_at:string};
 export type Batch={id:string;format_version:1;input_format:InputFormat;purpose:Purpose;source_timezone:string|null;
-  source_timezone_confirmed:boolean;revision:number;business_state:'STAGED';validation_state:string;
+  source_timezone_confirmed:boolean;revision:number;business_state:'STAGED'|'PARTIAL'|'COMPLETE';validation_state:string;
   manifest_state?:'EMPTY'|'PARTIAL'|'COMPLETE';source_labs?:Binding[];active_files?:Pick<OriginalFile,'id'|'role'|'filename'|'byte_size'|'sha256'>[];
   created_at:string;updated_at:string;created_by:string;current_job?:ValidationJob|null;validation_current?:boolean;stale?:boolean;summary?:ValidationSummary};
-export type Operation={state:'PENDING'|'RETRYABLE'|'COMPLETED'|'REJECTED';action:'CREATE'|'RECEIVE'|'REVISE'|'VALIDATE';
+export type Operation={state:'PENDING'|'RETRYABLE'|'COMPLETED'|'REJECTED';action:'CREATE'|'RECEIVE'|'REVISE'|'VALIDATE'|'PUBLISH';
   batch_id:string|null;result:{outcome?:string;batch_id?:string;file_id?:string;job_id?:string;applied_revision?:number;
-    code?:string;status?:number;details?:unknown}|null;error_code:string|null};
+    code?:string;status?:number;details?:unknown;target?:PublicationTarget;items?:PublicationItem[]}|null;error_code:string|null};
 export type Page<T>={items:T[];total:number;page:number;page_size:number};
 export type Revision={id:string;revision:number;actor_id:string;display_name:string;occurred_at:string;reason:string;
   before_value:unknown;after_value:unknown;event_id?:string;change_kind?:'BATCH'|'ROW';row_id?:string;sheet?:string;row_number?:number;row_change_count?:number};
@@ -30,7 +30,7 @@ export type Receipt={operation:Operation;file:OriginalFile;batch_revision:number
 export type MutationResult={operation:Operation;batch:Batch};
 
 
-export type DurableInputRejection=Operation&{state:'REJECTED';action:'CREATE'|'REVISE'|'VALIDATE';batch_id:null;
+export type DurableInputRejection=Operation&{state:'REJECTED';action:'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH';batch_id:null;
   result:{code:'invalid_import_input';status:422;details:null};error_code:null};
 
 
@@ -65,3 +65,13 @@ export type SampleDetail={sample:StagedRow;tests:Page<StagedRow>;validation_curr
 export type UnassignedPage=Page<StagedRow>&{validation_current:boolean;stale:boolean};
 export type IssuesPage=Page<StagedIssue>&{severity_counts:IssueCounts;stale:boolean};
 export type ValidationResult=MutationResult&{job:ValidationJob};
+
+export type PublicationTarget='OPEN'|'FINALIZE';
+export type PublicationInput={expected_revision:number;sample_row_ids:string[];target:PublicationTarget};
+export type PublicationCommand=PublicationInput&{preview_digest:string;acknowledged_warning_ids:string[]};
+export type PublicationItem={row_id:string;sample_id:string;barcode:string;outcome:string};
+export type PublicationResult={batch_id:string;target:PublicationTarget;items:PublicationItem[]};
+export type PublicationReview={revision:number;sample_row_ids:string[];target:PublicationTarget;preview_digest:string;
+  can_publish:boolean;counts:{selected_samples:number;new_samples:number;skipped:number};warning_ids:string[];
+  warnings:{id:string;code:string;message:string}[];
+  items:{row_id:string;external_sample_id:string;outcome:string;test_count:number;errors:string[];barcode:string|null}[]};

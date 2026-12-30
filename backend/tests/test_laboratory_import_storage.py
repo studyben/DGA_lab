@@ -60,3 +60,30 @@ def test_configured_provider_runs_complete_staging_validation_job(storage_case,f
         for item in originals:case.store.delete(object_key=f"lab-imports/{batch['id']}/{item['file']['id']}/source")
         engine.dispose()
 
+
+
+@pytest.mark.parametrize('format',['CSV_PAIR','XLSX'])
+def test_published_source_reopens_configured_provider_original(storage_case,format):
+    from tests.laboratory_import_fixtures import setup,receive,queued
+    from tests.test_laboratory_import_publication import preview,publish
+    from dga.laboratory.public import SampleRegistry
+    from dga.assets.public import AssetDirectory
+    from dga.shared.auth.public import AuditTrail
+    case=storage_case
+    engine,_,actor,imports,_,batch,sample,test,_=setup(case.settings.database_url.get_secret_value(),format=format,files=case.store)
+    originals=[]
+    try:
+        sample.update(sampled_at='2025-06-01T12:00:00Z',sampling_context='SITE')
+        test.update(measured_at='2025-06-02T13:00:00Z')
+        originals=receive(imports,actor,batch,[sample],[test])
+        queued(imports,actor,batch);assert imports.process_next('provider-publication')
+        rows=imports.samples(actor,batch['id'])['items']
+        result=publish(imports,actor,batch,preview(imports,actor,batch,rows,'FINALIZE'))
+        barcode=result['items'][0]['barcode']
+        assert SampleRegistry(engine,AssetDirectory(engine),AuditTrail()).find_by_barcode(actor,barcode).received_at is None
+        for item in originals:
+            downloaded=imports.published_original(actor,barcode,item['file']['id'])
+            assert sha256(downloaded['content']).hexdigest()==item['file']['sha256']
+    finally:
+        for item in originals:case.store.delete(object_key=f"lab-imports/{batch['id']}/{item['file']['id']}/source")
+        engine.dispose()

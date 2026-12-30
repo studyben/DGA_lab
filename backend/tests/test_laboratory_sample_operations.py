@@ -171,16 +171,22 @@ def test_concurrent_container_commands_only_apply_once(context):
     assert len(ops.sample_operations(actor,sample.barcode_value)['history'])==1
 
 
-@pytest.mark.parametrize('database_url', ['0024_alarm_observation'], indirect=True)
+@pytest.mark.parametrize('database_url', ['head'], indirect=True)
 def test_downgrade_refuses_to_erase_retained_operations(context):
     from alembic import command
     from alembic.config import Config
     from sqlalchemy.exc import DBAPIError
-    _,_,actor,sample,ops=context
+    engine,_,actor,sample,ops=context
     ops.change_container(actor,sample.barcode_value,sample.containers[0].id,'IN_USE',expected_revision=0,reason='retain history')
     before=ops.sample_operations(actor,sample.barcode_value)
     with pytest.raises(DBAPIError,match='explicit archival'):
-        command.downgrade(Config('alembic.ini'),'0014_merge_laboratory')
+        # Exercise this historical guard directly: newer OIDC migrations deliberately
+        # forbid traversing back to it. The exception must roll back the transaction.
+        from importlib import import_module
+        from alembic.operations import Operations
+        from alembic.migration import MigrationContext
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            import_module('migrations.versions.0015_lab_operations').downgrade()
     assert ops.sample_operations(actor,sample.barcode_value)==before
 
 

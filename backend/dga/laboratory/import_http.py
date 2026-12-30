@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from dga.shared.auth.public import require_permission
 from .imports import fail
-from .import_contracts import MAX_FILE_BYTES, MAX_REQUEST_BYTES, CreateImport, ReviseImport, ValidationInput
+from .import_contracts import MAX_FILE_BYTES, MAX_REQUEST_BYTES, CreateImport, ReviseImport, ValidationInput, PublicationPreviewInput, PublishImport
 
 
 def import_router(imports, actor_dependency, mutation_actor):
@@ -87,6 +87,36 @@ def import_router(imports, actor_dependency, mutation_actor):
             return body
         value = await run_in_threadpool(call, imports.create, actor, idempotency_key=str(key), writing=True, **body)
         return JSONResponse(value,status_code=201,headers={'Cache-Control':'no-store'})
+
+    @router.post('/{batch_id}/publication-preview')
+    async def publication_preview(batch_id: UUID, request: Request, actor=Depends(mutation_actor)):
+        require_permission(actor, 'laboratory.write')
+        data = await bounded(request, MAX_REQUEST_BYTES)
+        try:
+            command = PublicationPreviewInput.model_validate_json(data)
+        except ValidationError:
+            fail('invalid_import_input')
+        value = await run_in_threadpool(call, imports.publication_preview, actor, batch_id,
+            **command.model_dump(mode='json'))
+        return JSONResponse(value, headers={'Cache-Control':'no-store'})
+
+    @router.post('/{batch_id}/publications')
+    async def publish(batch_id: UUID, request: Request, key: UUID=Header(alias='Idempotency-Key'), actor=Depends(mutation_actor)):
+        require_permission(actor, 'laboratory.write')
+        body = await command_body(request, PublishImport, actor, key, 'PUBLISH', batch_id)
+        if isinstance(body, Response):
+            return body
+        value = await run_in_threadpool(call, imports.publish, actor, batch_id,
+            idempotency_key=str(key), writing=True, **body)
+        return JSONResponse(value, headers={'Cache-Control':'no-store'})
+
+    @router.get('/published/{barcode}/sources')
+    def published_sources(barcode: str, actor=Depends(actor_dependency)):
+        return JSONResponse(call(imports.published_sources, actor, barcode),headers={'Cache-Control':'no-store'})
+
+    @router.get('/published/{barcode}/files/{file_id}')
+    def published_original(barcode: str, file_id: UUID, actor=Depends(actor_dependency)):
+        return download(call(imports.published_original, actor, barcode, file_id))
 
     @router.get('/{batch_id}')
     def detail(batch_id: UUID, actor=Depends(actor_dependency)):

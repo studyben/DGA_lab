@@ -1,0 +1,9 @@
+# Issue53 S3 — reviewed user publication path
+
+Cross-page full-sample selection, explicit OPEN/FINALIZE target, current preview, per-warning acknowledgment and final confirmation. Changed batch/revision/job/selection/target clears stale confirmation. PUBLISH shares the existing actor-private exact intent/recovery chain. Successful result links to formal barcodes; backend source read enriches original filenames without exposing keys. Workbench shows source analyst/QA/physical receipt and immutable-source boundaries; ledger shows purpose/source and no bogus epoch receipt. Current analyst is OPEN-only in docs and migration.
+
+Red: new browser test failed on absent selection control. Green: real PostgreSQL+API+worker+production frontend at owned18173, Edge; both OPEN and FINALIZE paths pass, including cross-page21-row fixture, changed-target/selection reconfirmation, real commit then lost response/reload, formal evidence and missing source analyst. Existing19 staging/receipt browser cases covered: initial combined20pass/1failure from old assertion prohibiting any publish-labelled control; updated expectation to require disabled preview/no actual submit and reran1pass. Latest enhanced publication2pass. Build/TypeScript pass; emitted506.70kB JS bundle raises advisory size warning, not an execution failure. No implementation-mirroring component tests.
+
+Harness uses a fresh dga_browser database on owned18553 and local test-only FileStore adapter. It does not constitute hosted S3/Azure provider verification; configured CI remains required. Full backend suite underway. Screenshots reviewed: source panel/blank receipt/read-only source controls fit1920x1080; reused existing layout. No old runtime/data changed.
+
+Independent review_s1 reviewed S3 diff, no material finding. Added suggested change-target/selection regression and passed. Next: aggregate deepreview plus complete regression/migration and hosted-check evidence; no53merge.

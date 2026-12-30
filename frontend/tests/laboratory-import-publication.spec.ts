@@ -1,0 +1,89 @@
+import {test,expect,type Page} from '@playwright/test';
+import {randomUUID} from 'node:crypto';
+const root='/api/laboratory/imports';
+const sampleColumns='source_lab_key,source_lab_name,external_sample_id,source_site_name,source_whole_unit_serial,source_transformer_serial,formal_asset_id,system_asset_number,sampled_at,sampled_timezone,sampling_context,physical_received,received_at,received_timezone,container_count,report_filenames,notes,source_note'.split(',');
+const testColumns='source_lab_key,external_sample_id,external_test_id,test_type,measured_at,measured_timezone,source_method,source_method_version,method_version_id,report_selected,source_instrument,source_analyst,source_qa,h2_value,h2_qualifier,h2_unit,ch4_value,ch4_qualifier,ch4_unit,c2h2_value,c2h2_qualifier,c2h2_unit,c2h4_value,c2h4_qualifier,c2h4_unit,c2h6_value,c2h6_qualifier,c2h6_unit,co_value,co_qualifier,co_unit,co2_value,co2_qualifier,co2_unit,result_value,result_qualifier,result_unit,notes,source_note'.split(',');
+const csv=(columns:string[],rows:Record<string,string>[])=>Buffer.from([columns,...rows.map(r=>columns.map(k=>r[k]??''))].map(row=>row.map(v=>'"'+v.replaceAll('"','""')+'"').join(',')).join('\r\n'));
+async function fixture(page:Page,baseURL:string|undefined){
+  const login=await page.request.post('/api/auth/login',{headers:{Origin:new URL(baseURL!).origin},data:{username:'browser-admin',password:'Browser changed passphrase 84!'}});
+  expect(login.ok()).toBeTruthy();const session=await login.json();
+  const headers={Origin:new URL(baseURL!).origin,'X-CSRF-Token':session.csrf_token};
+  const method=await page.request.post('/api/laboratory/configuration/methods',{headers,data:{test_type:'MOISTURE',display_name:'Synthetic import browser method',version_label:'browser-'+randomUUID(),fields:[{code:'MOISTURE',display_name:'Synthetic moisture',unit_code:'TEST-UNIT',display_decimal_places:3}]}});
+  expect(method.status()).toBe(201);const mid=(await method.json()).id;
+  const name='Synthetic external laboratory '+randomUUID();
+  const candidates=await (await page.request.get(root+'/sources?exact_name='+encodeURIComponent(name))).json();
+  const created=await page.request.post(root,{headers:{...headers,'Idempotency-Key':randomUUID()},data:{input_format:'CSV_PAIR',purpose:'HISTORICAL',source_labs:[{key:'LAB_A',decision:'NEW',proposed_name:name,source_kind:'THIRD_PARTY',reason:'Isolated browser fixture',confirm_distinct:true,candidate_digest:candidates.candidate_digest}]}});
+  expect(created.status()).toBe(201);const batch=(await created.json()).batch;
+  const rows=Array.from({length:21},(_,i)=>({source_lab_key:'LAB_A',external_sample_id:'S'+String(i+1).padStart(3,'0'),sampled_at:'2025-06-01T12:00:00Z',sampling_context:'SITE',formal_asset_id:'40000000-0000-0000-0000-000000000002',physical_received:'FALSE',container_count:'0',source_note:'Historical external original'}));
+  const tests=rows.map(s=>({source_lab_key:'LAB_A',external_sample_id:s.external_sample_id,external_test_id:'T1',test_type:'MOISTURE',measured_at:'2025-06-02T12:00:00Z',method_version_id:mid,result_value:'1.23',result_qualifier:'EQ',result_unit:'TEST-UNIT'}));
+  for(const [role,columns,data] of [['SAMPLES',sampleColumns,rows],['TESTS',testColumns,tests]] as const){
+    const response=await page.request.post(root+'/'+batch.id+'/files?role='+role+'&filename='+role+'.csv',{headers:{...headers,'Idempotency-Key':randomUUID(),'Content-Type':'text/csv'},data:csv(columns,data)});expect(response.status()).toBe(201);
+  }
+  const current=await (await page.request.get(root+'/'+batch.id)).json();
+  expect((await page.request.post(root+'/'+batch.id+'/validations',{headers:{...headers,'Idempotency-Key':randomUUID()},data:{expected_revision:current.revision}})).status()).toBe(202);
+  await expect.poll(async()=> (await (await page.request.get(root+'/'+batch.id)).json()).validation_current,{timeout:45000}).toBe(true);
+  return batch;
+}
+for(const target of ['OPEN','FINALIZE'] as const){
+  test('跨页选择完整油样并'+target+'；发布回执与来源可追溯',async({page,baseURL})=>{
+    test.setTimeout(90000);const batch=await fixture(page,baseURL);
+    let writes=0;
+    if(target==='FINALIZE')await page.route('**/api/laboratory/imports/*/publications',async route=>{
+      writes++;const response=await route.fetch();expect(response.status()).toBe(200);await route.abort('failed');
+    });
+    await page.goto('/lab/imports?batch='+batch.id);
+    await page.getByRole('checkbox',{name:'选择完整油样 S001',exact:true}).check();
+    await page.getByRole('button',{name:'下一页油样',exact:true}).click();
+    await page.getByRole('checkbox',{name:'选择完整油样 S021',exact:true}).check();
+    const panel=page.getByRole('region',{name:'发布完整油样'});
+    await expect(panel).toContainText('已选择 2 个完整油样');
+    await panel.getByLabel('发布后状态').selectOption(target);
+    await panel.getByRole('button',{name:'预览发布结果',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'确认发布所选油样',exact:true})).toBeDisabled();
+    for(const checkbox of await panel.getByRole('checkbox').all())await checkbox.check();
+    if(target==='OPEN'){
+      await panel.getByLabel('发布后状态').selectOption('FINALIZE');
+      await expect(panel.getByRole('button',{name:'确认发布所选油样',exact:true})).toHaveCount(0);
+      await panel.getByLabel('发布后状态').selectOption('OPEN');
+      await panel.getByRole('button',{name:'预览发布结果',exact:true}).click();
+      await expect(panel.getByRole('button',{name:'确认发布所选油样',exact:true})).toBeDisabled();
+      await page.getByRole('checkbox',{name:'选择完整油样 S021',exact:true}).uncheck();
+      await expect(panel.getByRole('button',{name:'确认发布所选油样',exact:true})).toHaveCount(0);
+      await page.getByRole('checkbox',{name:'选择完整油样 S021',exact:true}).check();
+      await panel.getByRole('button',{name:'预览发布结果',exact:true}).click();
+      await expect(panel.getByRole('button',{name:'确认发布所选油样',exact:true})).toBeDisabled();
+      for(const checkbox of await panel.getByRole('checkbox').all())await checkbox.check();
+    }
+    await panel.getByRole('button',{name:'确认发布所选油样',exact:true}).click();
+    if(target==='FINALIZE'){
+      await expect(page.getByRole('alert')).toContainText('尚未确认');await page.reload();expect(writes).toBe(1);
+    }
+    const receipt=page.getByRole('region',{name:'正式导入结果'});await expect(receipt.getByRole('link')).toHaveCount(2);
+    const link=receipt.getByRole('link').first();const barcode=await link.textContent();await link.click();await page.getByRole('button',{name:'加载油样',exact:true}).click();
+    await expect(page.getByRole('region',{name:'导入来源'})).toContainText('未接收实物');
+    await expect(page.getByRole('region',{name:'导入来源'}).getByRole('link',{name:'下载来源原件 SAMPLES.csv'})).toBeVisible();
+    expect((await (await page.request.get('/api/laboratory/workbench/'+barcode)).json()).testing_status).toBe(target==='FINALIZE'?'FINALIZED':'OPEN');
+    await expect(page.getByText('来源分析人员：未提供',{exact:true})).toBeVisible();
+    await page.screenshot({path:'test-results/import-publication-'+target+'.png',fullPage:true});
+    if(target==='FINALIZE'){
+      await page.goto('/lab/reports?barcode='+encodeURIComponent(barcode!));
+      await expect(page.getByRole('status').filter({hasText:'检测已整体定稿，尚未请求系统报告'})).toBeVisible();
+    }
+  });
+}
+
+
+test('分析员明确看到只能导入未定稿油样',async({page,baseURL})=>{
+  const batch=await fixture(page,baseURL);
+  const fixturePath=process.env.LAB_IMPORT_TWO_WRITER_FIXTURE??(await import('node:path')).resolve(process.cwd(),'../.cache/issue52-tests/s3-browser-actors.json');
+  const actors=JSON.parse(await (await import('node:fs/promises')).readFile(fixturePath,'utf-8'));
+  const login=await page.request.post('/api/auth/login',{headers:{Origin:new URL(baseURL!).origin},data:actors.analyst});
+  expect(login.ok()).toBeTruthy();await page.goto('/lab/imports?batch='+batch.id);
+  const panel=page.getByRole('region',{name:'发布完整油样'});
+  await expect(panel).toContainText('当前账号可导入未定稿油样；整体定稿需具备定稿权限。');
+  const target=panel.getByLabel('发布后状态');await target.focus();await target.press('ArrowDown');await target.press('Enter');
+  await expect(target).toHaveValue('OPEN');
+  await page.getByRole('checkbox',{name:'选择完整油样 S001',exact:true}).check();
+  await panel.getByRole('button',{name:'预览发布结果',exact:true}).click();
+  await expect(panel.getByRole('checkbox',{name:'确认导入为未定稿：暂不进入趋势和健康分析，不生成报告。'})).toBeEnabled();
+});

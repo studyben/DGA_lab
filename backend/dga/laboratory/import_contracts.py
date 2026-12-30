@@ -130,3 +130,19 @@ class ReviseImport(ImportInput):
 class ValidationInput(ImportInput):
     expected_revision: int = Field(strict=True, ge=0)
 
+
+class PublicationPreviewInput(ImportInput):
+    expected_revision: int = Field(strict=True, ge=0)
+    sample_row_ids: tuple[UUID, ...] = Field(min_length=1, max_length=500)
+    target: Literal['OPEN', 'FINALIZE']
+
+    @model_validator(mode='after')
+    def distinct(self):
+        if len(set(self.sample_row_ids)) != len(self.sample_row_ids):
+            raise ValueError('duplicate_sample_selection')
+        return self
+
+
+class PublishImport(PublicationPreviewInput):
+    preview_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    acknowledged_warning_ids: tuple[str, ...] = Field(default=(),max_length=20000)

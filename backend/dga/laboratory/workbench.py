@@ -151,7 +151,7 @@ class TestRecord:
     method: MethodConfiguration
     measured_at: datetime
     instrument_name: str | None
-    analyst_user_id: UUID
+    analyst_user_id: UUID | None
     notes: str | None
     result: TypedResult
     attachments: tuple[StoredAttachment, ...]
@@ -160,6 +160,7 @@ class TestRecord:
     updated_at: datetime
     instrument_id: UUID | None = None
     quality_snapshot: dict | None = None
+    source_evidence: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -335,12 +336,14 @@ class LaboratoryWorkbench:
                 lock_configuration(connection)
                 sample_id = self._editable_sample(connection, self._barcode(barcode_value))
                 existing = connection.execute(
-                    text("""SELECT test_type,method_version_id,selected_for_report,instrument_id FROM laboratory_tests
+                    text("""SELECT test_type,method_version_id,selected_for_report,instrument_id,source_evidence FROM laboratory_tests
                     WHERE id=:id AND oil_sample_id=:sample AND record_status='ACTIVE' FOR UPDATE"""),
                     {'id': test_id, 'sample': sample_id},
                 ).mappings().first()
                 if not existing:
                     raise LaboratoryError('test_not_found', 404)
+                if existing['source_evidence'] is not None:
+                    raise LaboratoryError('import_source_requires_review', 409)
                 method = self._method(
                     connection,
                     submission.method_version_id,
@@ -404,12 +407,14 @@ class LaboratoryWorkbench:
         with self._engine.begin() as connection:
             sample_id = self._editable_sample(connection, self._barcode(barcode_value))
             existing = connection.execute(
-                text("""SELECT selected_for_report FROM laboratory_tests
+                text("""SELECT selected_for_report,source_evidence FROM laboratory_tests
                 WHERE id=:id AND oil_sample_id=:sample AND record_status='ACTIVE' FOR UPDATE"""),
                 {'id': test_id, 'sample': sample_id},
             ).mappings().first()
             if not existing:
                 raise LaboratoryError('test_not_found', 404)
+            if existing['source_evidence'] is not None:
+                raise LaboratoryError('import_source_requires_review', 409)
             changed = connection.execute(
                 text("""UPDATE laboratory_tests SET record_status='REMOVED',removal_reason=:reason,
                 selected_for_report=FALSE,
@@ -489,76 +494,8 @@ class LaboratoryWorkbench:
                 lock_configuration(connection)
                 sample = self._locked_sample(connection, barcode)
                 sample_id = sample['id']
-                if sample['testing_status'] == TestingStatus.FINALIZED.value:
-                    raise LaboratoryError('sample_already_finalized', 409)
-                methods = self._methods(connection, sample_id)
-                tests = tuple(
-                    self._record(connection, row, methods)
-                    for row in connection.execute(
-                        text("""SELECT * FROM laboratory_tests
-                        WHERE oil_sample_id=:sample AND record_status='ACTIVE'
-                        ORDER BY created_at,id"""),
-                        {'sample': sample_id},
-                    ).mappings()
-                )
-                assessment = self._assessment(sample['identity_status'], tests, sample['package_snapshot'])
-                self._raise_blocker(assessment)
-                acknowledged = set(acknowledged_warning_codes)
-                missing_warnings = [
-                    code for code in assessment.warning_codes if code not in acknowledged
-                ]
-                if missing_warnings:
-                    raise LaboratoryError(
-                        'warnings_not_acknowledged',
-                        details={'warning_codes': missing_warnings},
-                    )
-                now = self._clock()
-                finalization_token = uuid4()
-                by_type: dict[TestType, list[TestRecord]] = {}
-                for record in tests:
-                    by_type.setdefault(record.test_type, []).append(record)
-                for records in by_type.values():
-                    if len(records) == 1 and not records[0].selected_for_report:
-                        connection.execute(
-                            text("""UPDATE laboratory_tests SET selected_for_report=TRUE,
-                            updated_by=:actor,updated_at=:now WHERE id=:id"""),
-                            {'id': records[0].id, 'actor': actor.user_id, 'now': now},
-                        )
-                        self._audit.append(
-                            connection,
-                            actor,
-                            _AuditAction.REPORT_RESULT_SELECTED,
-                            entity_id=records[0].id,
-                        )
-                connection.execute(
-                    text("""UPDATE oil_samples SET testing_status='FINALIZED',
-                    testing_finalized_by=:actor,testing_finalized_at=:now,
-                    testing_finalization_token=:token,
-                    updated_by=:actor,updated_at=:now WHERE id=:id"""),
-                    {'id': sample_id, 'actor': actor.user_id, 'now': now,
-                     'token': finalization_token},
-                )
-                confirmed = tuple(code for code in assessment.warning_codes if code in acknowledged)
-                facts = self._facts.capture_current(
-                    connection, actor, sample_id, finalization_token, now, confirmed,
-                )
-                if report_policy == FinalizationReportPolicy.QUEUE_CURRENT:
-                    self._reports.queue_current(
-                        connection, actor, sample_id, finalization_token, now, confirmed,
-                    )
-                self._insert_event(
-                    connection, sample_id, actor, FinalizationEventType.FINALIZED, now
-                )
-                self._audit.append(
-                    connection,
-                    actor,
-                    _AuditAction.LAB_TESTING_FINALIZATION_ATTEMPT,
-                    entity_id=sample_id,
-                    details=dict(token=str(finalization_token), report_policy=report_policy.value,
-                                 active_test_ids=[str(i) for i in facts.view().active_test_ids],
-                                 adopted_test_ids=[str(i) for i in facts.view().adopted_test_ids],
-                                 acknowledged_warning_codes=list(confirmed)),
-                )
+                self._finalize_in_transaction(connection, actor, sample,
+                    acknowledged_warning_codes, report_policy)
         except LaboratoryError:
             if sample_id is not None:
                 with self._engine.begin() as connection:
@@ -571,6 +508,83 @@ class LaboratoryWorkbench:
                     )
             raise
         return self.load(actor, barcode)
+
+    def _finalize_in_transaction(self, connection, actor, sample, acknowledged_warning_codes,
+                                 report_policy):
+        """Laboratory-internal operation; caller owns graph/config/sample locks and commit."""
+        sample_id = sample['id']
+        if sample['capture_channel'] == 'BULK':
+            report_policy = FinalizationReportPolicy.NO_REQUEST
+        if sample['testing_status'] == TestingStatus.FINALIZED.value:
+            raise LaboratoryError('sample_already_finalized', 409)
+        methods = self._methods(connection, sample_id)
+        tests = tuple(
+            self._record(connection, row, methods)
+            for row in connection.execute(
+                text("""SELECT * FROM laboratory_tests
+                WHERE oil_sample_id=:sample AND record_status='ACTIVE'
+                ORDER BY created_at,id"""),
+                {'sample': sample_id},
+            ).mappings()
+        )
+        assessment = self._assessment(sample['identity_status'], tests, sample['package_snapshot'])
+        self._raise_blocker(assessment)
+        acknowledged = set(acknowledged_warning_codes)
+        missing_warnings = [
+            code for code in assessment.warning_codes if code not in acknowledged
+        ]
+        if missing_warnings:
+            raise LaboratoryError(
+                'warnings_not_acknowledged',
+                details={'warning_codes': missing_warnings},
+            )
+        now = self._clock()
+        finalization_token = uuid4()
+        by_type: dict[TestType, list[TestRecord]] = {}
+        for record in tests:
+            by_type.setdefault(record.test_type, []).append(record)
+        for records in by_type.values():
+            if len(records) == 1 and not records[0].selected_for_report:
+                connection.execute(
+                    text("""UPDATE laboratory_tests SET selected_for_report=TRUE,
+                    updated_by=:actor,updated_at=:now WHERE id=:id"""),
+                    {'id': records[0].id, 'actor': actor.user_id, 'now': now},
+                )
+                self._audit.append(
+                    connection,
+                    actor,
+                    _AuditAction.REPORT_RESULT_SELECTED,
+                    entity_id=records[0].id,
+                )
+        connection.execute(
+            text("""UPDATE oil_samples SET testing_status='FINALIZED',
+            testing_finalized_by=:actor,testing_finalized_at=:now,
+            testing_finalization_token=:token,
+            updated_by=:actor,updated_at=:now WHERE id=:id"""),
+            {'id': sample_id, 'actor': actor.user_id, 'now': now,
+             'token': finalization_token},
+        )
+        confirmed = tuple(code for code in assessment.warning_codes if code in acknowledged)
+        facts = self._facts.capture_current(
+            connection, actor, sample_id, finalization_token, now, confirmed,
+        )
+        if report_policy == FinalizationReportPolicy.QUEUE_CURRENT:
+            self._reports.queue_current(
+                connection, actor, sample_id, finalization_token, now, confirmed,
+            )
+        self._insert_event(
+            connection, sample_id, actor, FinalizationEventType.FINALIZED, now
+        )
+        self._audit.append(
+            connection,
+            actor,
+            _AuditAction.LAB_TESTING_FINALIZATION_ATTEMPT,
+            entity_id=sample_id,
+            details=dict(token=str(finalization_token), report_policy=report_policy.value,
+                         active_test_ids=[str(i) for i in facts.view().active_test_ids],
+                         adopted_test_ids=[str(i) for i in facts.view().adopted_test_ids],
+                         acknowledged_warning_codes=list(confirmed)),
+        )
 
     def withdraw_finalization(
         self,
@@ -635,9 +649,11 @@ class LaboratoryWorkbench:
         with self._engine.begin() as connection:
             sample_id = self._editable_sample(connection, barcode)
             row = connection.execute(
-                text('SELECT identity_status,site_name,equipment_serial FROM oil_samples WHERE id=:id'),
+                text('SELECT identity_status,site_name,equipment_serial,capture_channel FROM oil_samples WHERE id=:id'),
                 {'id': sample_id},
             ).mappings().one()
+            if row['capture_channel'] == 'BULK':
+                raise LaboratoryError('import_source_requires_review', 409)
             if row['identity_status'] == 'ASSOCIATED' and (
                 site != row['site_name'] or serial != row['equipment_serial']
             ):
@@ -808,7 +824,7 @@ class LaboratoryWorkbench:
         return TestRecord(row['id'], TestType(row['test_type']), method, row['measured_at'],
                           row['instrument_name'], row['analyst_user_id'], row['notes'], result,
                           attachments, row['selected_for_report'], row['created_at'], row['updated_at'],
-                          row['instrument_id'], row['quality_snapshot'])
+                          row['instrument_id'], row['quality_snapshot'], row['source_evidence'])
 
     @staticmethod
     def _save_quality(connection, test_id, submission, method, *, existing_id=None):
@@ -887,7 +903,7 @@ class LaboratoryWorkbench:
     @staticmethod
     def _locked_sample(connection, barcode):
         row = connection.execute(
-            text("""SELECT id,identity_status,testing_status,package_snapshot FROM oil_samples
+            text("""SELECT id,identity_status,testing_status,package_snapshot,capture_channel FROM oil_samples
             WHERE barcode_value=:barcode FOR UPDATE"""),
             {'barcode': barcode},
         ).mappings().first()

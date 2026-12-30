@@ -20,6 +20,7 @@ test('变压器趋势按方法分组，限定结果不计统计，并保留返�
   };
   const first = await createMethod(version);
   const other = await createMethod(version + '-OTHER');
+  let sourceBarcode = '';
   for (const [day, method, qualifier, value] of [
     ['01', first, 'EQ', '2'], ['02', first, 'EQ', '4'], ['04', first, 'EQ', '8'],
     ['05', first, 'ND', null], ['06', other, 'EQ', '100'],
@@ -31,6 +32,7 @@ test('变压器趋势按方法分组，限定结果不计统计，并保留返�
     } });
     expect(received.status()).toBe(201);
     const barcode = (await received.json()).barcode_value;
+    if (day === '01') sourceBarcode = barcode;
     const entry = await page.request.post(`/api/laboratory/samples/${barcode}/tests`, { headers, data: {
       test_type: 'MOISTURE', method_version_id: method, measured_at: `2026-07-${day}T14:00:00Z`,
       result: { kind: 'MOISTURE', result: { qualifier, value } },
@@ -50,15 +52,17 @@ test('变压器趋势按方法分组，限定结果不计统计，并保留返�
   await expect(page.getByRole('table', { name: '趋势结果' })).toContainText('限定结果不参与统计');
   await expect(page.getByRole('img', { name: '检测趋势图' })).toBeVisible();
   const trendUrl = page.url();
-  const source = page.getByRole('table', { name: '趋势结果' }).locator('tbody tr').first();
-  const sourceBarcode = (await source.getByRole('link').first().textContent())!;
+  // Other finalized source records intentionally need not request a system PDF.
+  // Follow this test's known local report instead of depending on global row order.
+  const source = page.getByRole('table', { name: '趋势结果' }).locator('tbody tr').filter({has:page.getByRole('link',{name:sourceBarcode,exact:true})});
+  await expect(source).toHaveCount(1);
   await source.getByText('查看来源', { exact: true }).click();
   await source.getByRole('link', { name: '查看条码报告', exact: true }).click();
   await expect(page.getByLabel('油样条码', { exact: true })).toHaveValue(sourceBarcode);
   await expect(page.getByText('报告已生成，可在线预览或下载。')).toBeVisible({ timeout: 30000 });
   await page.goto(trendUrl);
   await expect(page.getByRole('img', { name: '检测趋势图' })).toBeVisible();
-  await page.screenshot({ path: '/app/test-results/trends-desktop.png', fullPage: true });
+  await page.screenshot({ path: 'test-results/trends-desktop.png', fullPage: true });
   for (const width of [1920, 1280]) {
     await page.setViewportSize({ width, height: 1080 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
