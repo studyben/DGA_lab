@@ -28,6 +28,7 @@ class ReportState(StrEnum):
 
 
 class _AuditAction(StrEnum):
+    SUMMARY_REQUESTED = 'LAB_SUMMARY_REQUESTED'
     REPORT_GENERATION_RETRIED = 'REPORT_GENERATION_RETRIED'
     LAB_REPORT_DOWNLOADED = 'LAB_REPORT_DOWNLOADED'
 
@@ -44,6 +45,8 @@ class ReportStatus:
     error_code: str | None = None
     requested_at: datetime | None = None
     generated_at: datetime | None = None
+    summary_key: UUID | None = None
+    trace: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -85,10 +88,13 @@ class LaboratoryReports:
     ) -> ReportStatus:
         require_permission(actor, 'laboratory.read')
         barcode = self._barcode(barcode_value)
-        with self._engine.connect() as connection:
+        with self._engine.begin() as connection:
+            IdentityService(self._engine).authorize_current(connection, actor, 'laboratory.read')
+            # Legacy pre-import schemas have no capture_channel column.
             row = connection.execute(
                 text(
                     """SELECT s.id,s.testing_status,s.testing_finalization_token,
+                    to_jsonb(s)->>'capture_channel' AS capture_channel,
                     r.finalization_token,r.state,r.error_code,r.requested_at,r.generated_at
                     FROM oil_samples s
                     LEFT JOIN laboratory_reports r ON r.oil_sample_id=s.id
@@ -102,6 +108,19 @@ class LaboratoryReports:
                 return ReportStatus(barcode, ReportState.UNAVAILABLE, 'sample_not_finalized')
             if row['testing_finalization_token'] is None:
                 return ReportStatus(barcode, ReportState.UNAVAILABLE, 'refinalization_required')
+            key = row['testing_finalization_token'] if row['capture_channel'] == 'BULK' else None
+            trace = None
+            if key:
+                try:
+                    frozen = FinalizationFacts().load_current(connection, row['id'], key)
+                except LaboratoryError:
+                    return ReportStatus(barcode, ReportState.UNAVAILABLE, 'finalization_facts_unavailable')
+                if frozen.schema_version != 3:
+                    return ReportStatus(barcode, ReportState.UNAVAILABLE, 'finalization_facts_unavailable')
+                trace = self._trace(connection, frozen.to_report_snapshot())
+                if row['state'] is None or row['finalization_token'] != key:
+                    return ReportStatus(barcode, ReportState.UNAVAILABLE, 'report_not_requested',
+                                        summary_key=key, trace=trace)
             if row['state'] is None or row['finalization_token'] != row['testing_finalization_token']:
                 facts = FinalizationFacts().current_view(connection, row)
                 reason = 'report_not_requested' if facts.state == 'AVAILABLE' else (
@@ -113,10 +132,68 @@ class LaboratoryReports:
                 state=ReportState(row['state']),
                 error_code=row['error_code'],
                 requested_at=row['requested_at'],
-                generated_at=row['generated_at'],
+                generated_at=row['generated_at'], summary_key=key, trace=trace,
             )
 
-    def retry_report(self, actor: ActorContext, barcode_value: str) -> ReportStatus:
+    @staticmethod
+    def _trace(connection, snapshot):
+        """Only resolve file locators. Results and asset identity always come from the frozen adoption."""
+        sample = snapshot['sample']
+        source = sample['import_provenance']
+        adopted = snapshot['selected_results']
+        evidence = [source] + [r['source_evidence'] for r in adopted]
+        def locator_id(value):
+            try:
+                return UUID(str(value))
+            except ValueError:
+                return None
+
+        ids = [identifier for item in evidence if item and (identifier := locator_id(item.get('row_id')))]
+        locations = {}
+        if ids and (batch_id := locator_id(source.get('batch_id'))):
+            rows = connection.execute(text("""SELECT id,file_id,row_number FROM lab_import_rows
+                WHERE batch_id=:batch AND id=ANY(:ids)"""),
+                {'batch': batch_id, 'ids': ids}).mappings()
+            locations = {str(row['id']): row for row in rows}
+
+        def locate(evidence):
+            if not evidence or not evidence.get('row_id') or not evidence.get('file_id'):
+                return {}
+            row = locations.get(evidence['row_id'])
+            return dict(file_id=evidence['file_id'], row_id=evidence['row_id'],
+                        row_number=row['row_number'] if row and str(row['file_id']) == evidence['file_id'] else None)
+
+        return dict(asset_id=sample['formal_asset_id'], serial=sample['equipment_serial'],
+                    sample=locate(source), adopted=[
+                        dict(test_id=r['test_id'], test_type=r['test_type'], origin=r['result_origin'], imported=r['source_evidence'] is not None,
+                             external_test_id=(r['source_evidence'] or {}).get('external_test_id'),
+                             **locate(r['source_evidence'])) for r in adopted])
+
+    def request_summary(self, actor: ActorContext, barcode_value: str, summary_key: UUID) -> ReportStatus:
+        require_permission(actor, 'laboratory.finalize')
+        barcode = self._barcode(barcode_value)
+        with self._engine.begin() as connection:
+            actor = IdentityService(self._engine).authorize_current(connection, actor, 'laboratory.finalize')
+            sample = connection.execute(text('''SELECT id, testing_status, testing_finalization_token, capture_channel
+                FROM oil_samples WHERE barcode_value=:barcode FOR UPDATE'''), {'barcode': barcode}).mappings().first()
+            if not sample:
+                raise LaboratoryError('sample_not_found', 404)
+            if (sample['capture_channel'] != 'BULK' or sample['testing_status'] != 'FINALIZED'
+                    or not summary_key or sample['testing_finalization_token'] != summary_key):
+                raise LaboratoryError('summary_not_current', 409)
+            current = connection.execute(text('''SELECT finalization_token FROM laboratory_reports
+                WHERE oil_sample_id=:sample FOR UPDATE'''), {'sample': sample['id']}).scalar_one_or_none()
+            # Same finalization, including a failed request: only explicit retry can restart it.
+            if current != summary_key:
+                facts = FinalizationFacts().load_current(connection, sample['id'], summary_key)
+                if facts.schema_version != 3:
+                    raise LaboratoryError('finalization_facts_unavailable', 503)
+                report_id = self._enqueue(connection, actor, sample['id'], summary_key,
+                                          facts.to_report_snapshot(), self._clock())
+                self._audit.append(connection, actor, _AuditAction.SUMMARY_REQUESTED, entity_id=report_id)
+        return self.get_report_by_barcode(actor, barcode)
+
+    def retry_report(self, actor: ActorContext, barcode_value: str, *, summary_key: UUID | None = None) -> ReportStatus:
         require_permission(actor, 'laboratory.finalize')
         barcode = self._barcode(barcode_value)
         now = self._clock()
@@ -124,13 +201,16 @@ class LaboratoryReports:
             actor = IdentityService(self._engine).authorize_current(connection, actor, 'laboratory.finalize')
             sample = connection.execute(
                 text(
-                    """SELECT id,testing_status,testing_finalization_token
+                    """SELECT id,testing_status,testing_finalization_token,capture_channel
                     FROM oil_samples WHERE barcode_value=:barcode FOR UPDATE"""
                 ),
                 {'barcode': barcode},
             ).mappings().first()
             if not sample:
                 raise LaboratoryError('sample_not_found', 404)
+            if sample['capture_channel'] == 'BULK' and (
+                    not summary_key or sample['testing_finalization_token'] != summary_key):
+                raise LaboratoryError('summary_not_current', 409)
             report = connection.execute(
                 text('SELECT * FROM laboratory_reports WHERE oil_sample_id=:sample FOR UPDATE'),
                 {'sample': sample['id']},
@@ -275,11 +355,12 @@ class LaboratoryReports:
             )
 
     def read_report_file(
-        self, actor: ActorContext, barcode_value: str
+        self, actor: ActorContext, barcode_value: str, *, summary_key: UUID | None = None
     ) -> ReportFile:
         require_permission(actor, 'laboratory.read')
         barcode = self._barcode(barcode_value)
         with self._engine.begin() as connection:
+            actor = IdentityService(self._engine).authorize_current(connection, actor, 'laboratory.read')
             sample = connection.execute(
                 text(
                     """SELECT id,testing_status,testing_finalization_token FROM oil_samples
@@ -289,6 +370,8 @@ class LaboratoryReports:
             ).mappings().first()
             if not sample:
                 raise LaboratoryError('sample_not_found', 404)
+            if summary_key is not None and sample['testing_finalization_token'] != summary_key:
+                raise LaboratoryError('summary_not_current', 409)
             if sample['testing_status'] != 'FINALIZED' or sample['testing_finalization_token'] is None:
                 raise LaboratoryError('report_unavailable', 409)
             report = connection.execute(
@@ -365,7 +448,11 @@ class LaboratoryReports:
         if (datetime.fromisoformat(snapshot['finalization']['finalized_at']) != finalized_at
                 or tuple(snapshot['acknowledged_warning_codes']) != tuple(sorted(set(acknowledged_warning_codes)))):
             raise LaboratoryError('finalization_facts_unavailable', 503)
-        connection.execute(
+        self._enqueue(connection, actor, sample_id, finalization_token, snapshot, finalized_at)
+
+    @staticmethod
+    def _enqueue(connection, actor, sample_id, finalization_token, snapshot, requested_at):
+        return connection.execute(
             text(
                 """INSERT INTO laboratory_reports
                 (id,oil_sample_id,finalization_token,generation_token,
@@ -381,7 +468,7 @@ class LaboratoryReports:
                     state='QUEUED',claim_token=NULL,lease_expires_at=NULL,
                     object_key=NULL,content_sha256=NULL,byte_size=NULL,error_code=NULL,
                     requested_by=EXCLUDED.requested_by,requested_at=EXCLUDED.requested_at,
-                    started_at=NULL,generated_at=NULL,updated_at=EXCLUDED.updated_at"""
+                    started_at=NULL,generated_at=NULL,updated_at=EXCLUDED.updated_at RETURNING id"""
             ),
             {
                 'id': uuid4(),
@@ -390,9 +477,9 @@ class LaboratoryReports:
                 'generation': uuid4(),
                 'snapshot': json.dumps(snapshot, ensure_ascii=False),
                 'actor': actor.user_id,
-                'now': finalized_at,
+                'now': requested_at,
             },
-        )
+        ).scalar_one()
 
     @staticmethod
     def invalidate_current(connection: Connection, sample_id: UUID, now: datetime) -> None:

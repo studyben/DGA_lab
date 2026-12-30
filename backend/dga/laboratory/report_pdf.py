@@ -20,6 +20,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
     if snapshot.get('schema_version') != 1 or generated_at.tzinfo is None:
         raise ValueError('unsupported_report_snapshot')
     sample = snapshot['sample']
+    source = sample.get('import_provenance')
     output = BytesIO()
     pdfmetrics.registerFont(UnicodeCIDFont(_FONT))
     document = canvas.Canvas(
@@ -48,7 +49,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
         document.setFillColor(colors.HexColor('#202B33'))
         document.setFont(_FONT, 16)
         y = height - 29 * mm
-        document.drawString(left, y, '油样检测报告')
+        document.drawString(left, y, '油样检测系统汇总报告' if source else '油样检测报告')
         y -= 9 * mm
 
     def line(label, value):
@@ -81,14 +82,34 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
     header()
     line('条码号', sample['barcode'])
     line('采样时间', sample['sampled_at'])
-    line('收样时间', sample['received_at'])
+    if source and not sample.get('physical_received'):
+        line('实物接收', '未接收实物')
+    else:
+        line('收样时间', sample['received_at'])
     line('现场名称', sample['site_name'])
     line('设备序列号', sample['equipment_serial'])
     if sample.get('notes'):
         line('样品备注', sample['notes'])
 
     asset = sample.get('asset_snapshot') or {}
-    section('收样时资产快照')
+    if source:
+        section('资料来源')
+        external = source['source_kind'] == 'THIRD_PARTY'
+        line('来源类型', '第三方实验室' if external else '本实验室导入')
+        if external:
+            line('汇总说明', '第三方结果由来源实验室提供。本系统仅汇总已采用的检测结果，请以原始资料核对。')
+        line('来源实验室', source.get('source_lab_name') or '未提供')
+        line('外部油样号', source['external_sample_id'])
+        line('油样来源备注', source.get('source_note') or '未提供')
+        for file in source.get('files', []):
+            if file['role'] == 'PDF':
+                line('原始报告', file['filename'])
+        if not any(f['role'] == 'PDF' for f in source.get('files', [])):
+            line('原始报告', '未提供')
+        context = snapshot['read_metadata']['sampling_context_verification']
+        line('采样归属核验', '已核实' if context == 'VERIFIED' else '待核实')
+        line('物理资产 ID', sample['formal_asset_id'])
+    section('采样时资产快照' if source else '收样时资产快照')
     line('客户名称', asset.get('customer_name'))
     line('现场位置', asset.get('site_location'))
     equipment = asset.get('equipment_path') or []
@@ -106,16 +127,26 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
     for result in snapshot.get('selected_results', []):
         method = result['method']
         line('检测类型', _test_type(result['test_type']))
-        line('检测方法', method.get('display_name'))
+        evidence = result.get('source_evidence')
+        if evidence is not None:
+            line('结果来源', '第三方实验室' if result['result_origin'] == 'EXTERNAL_LAB' else '本实验室导入')
+            for label, key in (('外部检测号', 'external_test_id'), ('来源方法', 'source_method'),
+                               ('来源方法版本', 'source_method_version'), ('来源仪器', 'source_instrument'),
+                               ('原分析员', 'source_analyst'), ('来源质量资料', 'source_qa'),
+                               ('检测来源备注', 'source_note')):
+                line(label, evidence.get(key) or '未提供')
+        elif source:
+            line('结果来源', '本实验室复测')
+        line('系统匹配方法' if evidence is not None else '检测方法', method.get('display_name'))
         if method.get('version_label'):
             line('方法版本', method['version_label'])
         if method.get('method_code'):
             line('标准参考', method['method_code'])
         line('检测时间', result.get('measured_at'))
-        if result.get('instrument_name'):
+        if evidence is None and result.get('instrument_name'):
             line('仪器', result['instrument_name'])
         quality = result.get('quality_snapshot')
-        if quality:
+        if quality and evidence is None:
             calibration = quality['calibration']
             line('检测时校准状态', {'VALID': '有效', 'EXPIRED': '已过期', 'FAILED': '失败',
                 'UNKNOWN': '未知', 'NOT_LINKED': '未关联仪器，未评估'}.get(calibration['status'], calibration['status']))

@@ -1,6 +1,7 @@
 """HTTP adapter for laboratory reception and typed test entry."""
 
 import base64
+from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 from typing import Callable, Literal
@@ -28,6 +29,20 @@ from .public import (
     UpdateSampleBasics,
     QaExecution,
 )
+
+
+def _report_response(status):
+    data = asdict(status)
+    if status.summary_key is None:
+        # Keep the existing report response unchanged for non-imported samples.
+        data.pop('summary_key')
+        data.pop('trace')
+    return data
+
+
+class SummaryInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    summary_key: UUID
 
 
 class ReceptionInput(BaseModel):
@@ -172,19 +187,24 @@ def laboratory_router(
 
     @router.get('/reports/by-barcode/{barcode_value}')
     def report_status(barcode_value: str, actor=Depends(actor_dependency)):
-        return reports.get_report_by_barcode(actor, barcode_value)
+        return _report_response(reports.get_report_by_barcode(actor, barcode_value))
+
+    @router.post('/reports/by-barcode/{barcode_value}/summary')
+    def request_summary(barcode_value: str, payload: SummaryInput, actor=Depends(mutation_actor_dependency)):
+        return _report_response(reports.request_summary(actor, barcode_value, payload.summary_key))
 
     @router.post('/reports/by-barcode/{barcode_value}/retry')
-    def retry_report(barcode_value: str, actor=Depends(mutation_actor_dependency)):
-        return reports.retry_report(actor, barcode_value)
+    def retry_report(barcode_value: str, summary_key: UUID | None = None, actor=Depends(mutation_actor_dependency)):
+        return _report_response(reports.retry_report(actor, barcode_value, summary_key=summary_key))
 
     @router.get('/reports/by-barcode/{barcode_value}/file')
     def report_file(
         barcode_value: str,
         disposition: Literal['inline', 'attachment'] = 'inline',
+        summary_key: UUID | None = None,
         actor=Depends(actor_dependency),
     ):
-        current = reports.read_report_file(actor, barcode_value)
+        current = reports.read_report_file(actor, barcode_value, summary_key=summary_key)
         return Response(
             content=current.content,
             media_type='application/pdf',
