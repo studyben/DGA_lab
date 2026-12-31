@@ -117,7 +117,7 @@ class LaboratoryReports:
                     return ReportStatus(barcode, ReportState.UNAVAILABLE, 'finalization_facts_unavailable')
                 if frozen.schema_version != 3:
                     return ReportStatus(barcode, ReportState.UNAVAILABLE, 'finalization_facts_unavailable')
-                trace = self._trace(connection, frozen.to_report_snapshot())
+                trace = self._trace(connection, row['id'], frozen.to_report_snapshot())
                 if row['state'] is None or row['finalization_token'] != key:
                     return ReportStatus(barcode, ReportState.UNAVAILABLE, 'report_not_requested',
                                         summary_key=key, trace=trace)
@@ -136,7 +136,7 @@ class LaboratoryReports:
             )
 
     @staticmethod
-    def _trace(connection, snapshot):
+    def _trace(connection, sample_id, snapshot):
         """Only resolve file locators. Results and asset identity always come from the frozen adoption."""
         sample = snapshot['sample']
         source = sample['import_provenance']
@@ -150,10 +150,12 @@ class LaboratoryReports:
 
         ids = [identifier for item in evidence if item and (identifier := locator_id(item.get('row_id')))]
         locations = {}
-        if ids and (batch_id := locator_id(source.get('batch_id'))):
+        if ids:
             rows = connection.execute(text("""SELECT id,file_id,row_number FROM lab_import_rows
-                WHERE batch_id=:batch AND id=ANY(:ids)"""),
-                {'batch': batch_id, 'ids': ids}).mappings()
+                WHERE id=ANY(:ids) AND batch_id IN (
+                    SELECT batch_id FROM laboratory_import_publications WHERE oil_sample_id=:sample_id
+                )"""),
+                {'sample_id': sample_id, 'ids': ids}).mappings()
             locations = {str(row['id']): row for row in rows}
 
         def locate(evidence):

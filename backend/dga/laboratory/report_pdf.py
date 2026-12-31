@@ -81,7 +81,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
 
     header()
     line('条码号', sample['barcode'])
-    line('采样时间', sample['sampled_at'])
+    line('采样日期（仅日期）' if len(sample['sampled_at'])==10 else '采样时间', sample['sampled_at'])
     if source and not sample.get('physical_received'):
         line('实物接收', '未接收实物')
     else:
@@ -107,7 +107,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
         if not any(f['role'] == 'PDF' for f in source.get('files', [])):
             line('原始报告', '未提供')
         context = snapshot['read_metadata']['sampling_context_verification']
-        line('采样归属核验', '已核实' if context == 'VERIFIED' else '待核实')
+        line('采样归属核验', '已核实' if context == 'VERIFIED' else '历史归属未核实')
         line('物理资产 ID', sample['formal_asset_id'])
     section('采样时资产快照' if source else '收样时资产快照')
     line('客户名称', asset.get('customer_name'))
@@ -130,7 +130,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
         evidence = result.get('source_evidence')
         if evidence is not None:
             line('结果来源', '第三方实验室' if result['result_origin'] == 'EXTERNAL_LAB' else '本实验室导入')
-            for label, key in (('外部检测号', 'external_test_id'), ('来源方法', 'source_method'),
+            for label, key in (('来源实验室','source_lab_name'), ('来源油样','external_sample_id'), ('外部检测号', 'external_test_id'), ('来源方法', 'source_method'),
                                ('来源方法版本', 'source_method_version'), ('来源仪器', 'source_instrument'),
                                ('原分析员', 'source_analyst'), ('来源质量资料', 'source_qa'),
                                ('检测来源备注', 'source_note')):
@@ -142,7 +142,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
             line('方法版本', method['version_label'])
         if method.get('method_code'):
             line('标准参考', method['method_code'])
-        line('检测时间', result.get('measured_at'))
+        line('检测日期（仅日期）' if len(result.get('measured_at') or '')==10 else '检测时间', result.get('measured_at'))
         if evidence is None and result.get('instrument_name'):
             line('仪器', result['instrument_name'])
         quality = result.get('quality_snapshot')

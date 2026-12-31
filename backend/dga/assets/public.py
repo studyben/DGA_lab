@@ -1,6 +1,7 @@
 """Public application interface for official asset identity and history."""
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
+from dga.shared.business_time import bounds
 from enum import StrEnum
 from typing import Callable, Protocol
 from uuid import UUID
@@ -120,7 +121,7 @@ class HealthAsset:
 class PhysicalTransformerReader(Protocol):
     def lookup_physical_transformer(self, actor: ActorContext, *, asset_id=None,
             system_asset_number=None, connection: Connection | None=None) -> TransformerIdentity: ...
-    def resolve_sampling_context(self, actor: ActorContext, asset_id: UUID, *, sampled_at: datetime,
+    def resolve_sampling_context(self, actor: ActorContext, asset_id: UUID, *, sampled_at: datetime | date, source_timezone: str | None = None,
             connection: Connection | None=None) -> SamplingAssetContext: ...
 
 
@@ -440,7 +441,7 @@ class AssetDirectory:
         actor: ActorContext,
         asset_id: UUID,
         *,
-        sampled_at: datetime,
+        sampled_at: datetime | date, source_timezone: str | None = None,
         connection: Connection | None = None,
     ) -> SamplingAssetContext:
         """Resolve sampling identity; optionally join a caller-owned DB transaction.
@@ -450,6 +451,20 @@ class AssetDirectory:
         ownership; this method never closes or commits the supplied connection.
         """
         require_permission(actor, 'assets.read')
+        if not isinstance(sampled_at, datetime):
+            if connection is None:
+                with self._engine.connect().execution_options(isolation_level='REPEATABLE READ') as c:
+                    return self.resolve_sampling_context(actor, asset_id, sampled_at=sampled_at,
+                                                         source_timezone=source_timezone, connection=c)
+            start, end = bounds(sampled_at, source_timezone)
+            context = self._context(connection, asset_id, start)
+            edges = connection.execute(text("""
+                SELECT 1 FROM asset_installations WHERE asset_id=ANY(CAST(:path AS uuid[]))
+                  AND ((valid_from>:start AND valid_from<=:end) OR (valid_to>:start AND valid_to<=:end))
+                LIMIT 1"""), dict(path=[a.id for a in context.equipment_path], start=start, end=end)).first()
+            if edges or self._context(connection, asset_id, end) != context:
+                raise AssetQueryError('ambiguous_sampling_period', 409)
+            return context
         if sampled_at.tzinfo is None:
             raise AssetQueryError('sampled_at_requires_timezone')
         if connection is not None:

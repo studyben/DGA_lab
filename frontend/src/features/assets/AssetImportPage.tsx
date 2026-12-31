@@ -7,13 +7,13 @@ import { useRead } from './assetUi';
 import './dashboard.css';
 import './assetImport.css';
 
-type State = 'STAGED' | 'VALIDATED' | 'FAILED' | 'PUBLISHED';
+type State = 'CANCELLED' | 'STAGED' | 'VALIDATED' | 'FAILED' | 'PUBLISHED';
 type Counts = { total_rows: number; valid_rows: number; warning_rows: number; error_rows: number; warning_count: number; error_count: number };
 type Row = { row: number; values: Record<string, string | null>; asset_id?: string; system_asset_number?: string };
 type Issue = { row: number; field: string; severity: 'ERROR' | 'WARNING'; message: string };
 type Batch = { id: string; filename: string; state: State; summary: Counts; rows: Row[]; issues: Issue[]; validation_revision: number; created_at: string; published_at: string | null; sha256: string; byte_size: number };
 type BatchList = { batches: Pick<Batch, 'id' | 'filename' | 'state' | 'created_at'>[]; page: number; total: number };
-const stateLabels: Record<State, string> = { STAGED: '等待后台校验', VALIDATED: '已校验', FAILED: '校验失败', PUBLISHED: '已发布' };
+const stateLabels: Record<State, string> = { CANCELLED:'已取消', STAGED: '等待后台校验', VALIDATED: '已校验', FAILED: '校验失败', PUBLISHED: '已发布' };
 const errors: Record<string, string> = {
   import_file_size: '文件必须为 1 字节至 2 MiB，请拆分批次。',
   invalid_import_filename: '请选择文件名不超过200字符的 .xlsx 文件。',

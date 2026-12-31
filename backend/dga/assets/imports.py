@@ -20,6 +20,7 @@ XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 
 class ImportAction(StrEnum):
+    CANCEL = 'ASSET_IMPORT_CANCELLED'
     SUBMIT = 'ASSET_IMPORT_SUBMIT'
     PUBLISH = 'ASSET_IMPORT_PUBLISH'
 
@@ -90,7 +91,7 @@ class AssetImports:
             if (version,row.get('mode','ASSETS')) not in ((1,'ASSETS'),(2,'ASSETS'),(2,'SITES')):
                 fail('unsupported_import_format',503)
             if version == 1:
-                return {k:v for k,v in row.items() if k not in ('source_rows','object_key','format_version','mode','working_rows','catalog_digest')}
+                return {k:v for k,v in row.items() if k not in ('source_rows','object_key','format_version','mode','working_rows','catalog_digest','cancelled_at','cancelled_by','cancel_reason')}
         if version != 2:
             fail('unsupported_import_format',503)
         return self._v2.get(actor,batch_id,page,duplicate_page)
@@ -124,6 +125,27 @@ class AssetImports:
             count = c.execute(text('SELECT count(*) '+where), params).scalar_one()
             batches = c.execute(text('SELECT id,filename,state,created_at,summary,format_version,mode '+where+' ORDER BY created_at DESC,id DESC LIMIT 20 OFFSET :offset'), params).mappings().all()
             return {'batches': [dict(b) for b in batches], 'total': count, 'page': page}
+
+    def cancel(self,actor,batch_id,*,expected_revision,reason,idempotency_key):
+        if (type(expected_revision) is not int or expected_revision<0 or not isinstance(reason,str)
+                or not 1<=len(reason.strip())<=1000 or chr(0) in reason):
+            fail('invalid_import_revision',422)
+        with self._engine.begin() as c:
+            key,digest,old=self._v2.lock(c,actor,idempotency_key,'CANCEL',[str(batch_id),expected_revision,reason])
+            if not old:
+                batch=c.execute(text("SELECT * FROM asset_import_batches WHERE id=:id FOR UPDATE"),
+                    dict(id=batch_id)).mappings().first()
+                if not batch: fail('import_not_found',404)
+                if batch['state']=='PUBLISHED': fail('import_already_published',409)
+                if batch['cancelled_at']: fail('import_cancelled',409)
+                if batch['validation_revision']!=expected_revision: fail('import_stale_validation',409)
+                c.execute(text("""UPDATE asset_import_batches SET state='CANCELLED',cancel_reason=:reason,
+                    cancelled_by=:actor,cancelled_at=:now WHERE id=:id"""),
+                    dict(id=batch_id,actor=actor.user_id,reason=reason.strip(),now=self._clock()))
+                result=dict(outcome='CANCELLED',batch_id=str(batch_id),reason=reason.strip())
+                self._v2.complete(c,actor,key,'CANCEL',digest,batch_id,result)
+                self._audit.append(c,actor,ImportAction.CANCEL,entity_id=batch_id,details=result)
+        return self.get(actor,batch_id)
 
     def validate_next(self):
         """Trusted preview worker: domain lock before row claim, one consistent snapshot."""

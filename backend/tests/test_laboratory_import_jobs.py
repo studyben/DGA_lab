@@ -137,7 +137,9 @@ def test_abandoned_private_a_receipt_never_blocks_or_replaces_b_validation(datab
     assert current['validation_current'] and current['manifest_state']=='COMPLETE'
     assert {f['id'] for f in current['active_files']}=={r['file']['id'] for r in own}
     assert imports.samples(b,batch['id'])['items'][0]['raw_values']['source_note']=='B selected source evidence'
-    assert old_content in files.objects.values() and old_content not in files.reads
+    assert old_content in files.objects.values()
+    # Only the recovering uploader verifies these bytes once. No validation may read them.
+    assert files.reads.count(old_content) == int(recover_a)
     assert imports.list_files(b,batch['id'])['total']==len(own)+1
     with pytest.raises(LaboratoryError,match='import_operation_not_found'): imports.operation(b,key)
     if recover_a:
@@ -227,6 +229,7 @@ def test_requester_revocation_prevents_current_validation_and_other_writer_can_r
     login=identity.login('requester-a',INITIAL_PASSWORD)
     a=identity.change_password(login.token,INITIAL_PASSWORD,CHANGED_PASSWORD).actor
     receive(imports,b,batch,[sample],[test])
+    files.reads=0  # Count worker reads separately from receipt integrity checks.
     key=str(uuid4())
     imports.validate(a,batch['id'],idempotency_key=key,expected_revision=2)
     def revoke(): identity.change_roles(b,user_id,add=['field_engineer'],remove=['analyst'],expected_revision=0)

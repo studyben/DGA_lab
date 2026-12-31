@@ -14,6 +14,8 @@ const messages:Record<string,string>={
   active_files_incomplete:'当前采用的原件尚未齐备，请先确认保存工作簿或两份 CSV。',
   validation_in_progress:'已有校验正在进行，请等待当前任务或刷新状态。',
   import_validation_unavailable:'校验服务暂不可用，请保留原操作并查询结果。',
+  import_cancelled:'该批次的剩余导入已取消。',
+  import_already_published:'该批次已全部发布，无法取消。',
   import_stale_revision:'批次已被修改。原请求已拒绝；请加载最新批次后重新核对。',
   source_candidates_changed:'同名来源实验室候选已变化。请重新查询并明确选择。',
   files_pending:'所选文件尚未确认保存，当前采用的原件保持不变。',
@@ -62,14 +64,14 @@ async function response<T>(r:Response):Promise<T> {
 export async function readImport<T>(suffix:string,signal?:AbortSignal):Promise<T>{
   return response<T>(await fetch(importRoot+suffix,{cache:'no-store',credentials:'same-origin',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000)}));
 }
-export async function sendImport(action:'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH',key:string,payload:CreateInput|RevisionInput|ValidationInput|PublicationCommand,batch:string|null,csrf:string):Promise<MutationResult>{
+export async function sendImport(action:'CANCEL'|'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH',key:string,payload:CreateInput|RevisionInput|ValidationInput|PublicationCommand,batch:string|null,csrf:string):Promise<MutationResult>{
   if(action==='PUBLISH'){
     await response<PublicationResult>(await fetch(importRoot+'/'+batch+'/publications',{
       method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(120000),
       headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':key},body:JSON.stringify(payload)}));
     return {operation:await readImport<Operation>('/operations/'+key),batch:await readImport<Batch>('/'+batch)};
   }
-  return response<MutationResult>(await fetch(importRoot+(action==='REVISE'?'/'+batch+'/revisions':action==='VALIDATE'?'/'+batch+'/validations':''),{
+  return response<MutationResult>(await fetch(importRoot+(action==='CANCEL'?'/'+batch+'/cancel':action==='REVISE'?'/'+batch+'/revisions':action==='VALIDATE'?'/'+batch+'/validations':''),{
     method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),
     headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':key},body:JSON.stringify(payload)}));
 }

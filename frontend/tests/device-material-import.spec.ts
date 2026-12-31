@@ -531,3 +531,25 @@ test('共享SITES编辑器保留超限Unicode输入并在缩短到合法边界�
   const history=await(await page.request.get(`/api/assets/imports/${batch.id}/revisions`)).json();
   expect(history.changes.find((change:{revision:number})=>change.revision===preview.validation_revision).reason).toBe('🧪'.repeat(1000));
 });
+
+test('取消请求中断后重载，查回同一意图和原因再确认',async({page,baseURL})=>{
+  const batch=await preparedBatch(page,baseURL!,'cancel-owned.xlsx');
+  await page.goto('/assets/import?batch='+batch.id);
+  const writes:string[]=[];
+  await page.route('**/imports/*/cancel',async route=>{
+    writes.push(route.request().postData()!);
+    if(writes.length===1)await route.abort();else await route.continue();
+  });
+  await page.getByText('取消本批导入',{exact:true}).click();
+  await page.getByLabel('取消原因').fill('原始资料已更新');
+  await page.getByRole('button',{name:'确认取消本批导入'}).click();
+  await expect(page.getByRole('alert')).toContainText('尚未确认');
+  await page.reload();
+  await page.getByRole('button',{name:'查询未确认操作'}).click();
+  await expect(page.getByText(/原取消原因：原始资料已更新/)).toBeVisible();
+  await page.getByRole('button',{name:'使用原操作重试取消'}).click();
+  await expect(page.getByText(/已取消 · 原始资料已更新/)).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toBe(writes[0]);
+  await expect(page.getByRole('button',{name:'发布设备与相关主数据'})).toHaveCount(0);
+});

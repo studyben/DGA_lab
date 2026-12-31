@@ -28,7 +28,9 @@ class PublishedSources:
                     file = by_id.get(evidence['id'])
                     if not file: fail('import_file_not_found',404)
                     evidence.update(filename=file['filename'],content_type=file['content_type'])
-            return json.loads(dumped(dict(provenance=sample['import_provenance'],publications=publications)))
+            changes=[dict(r) for r in c.execute(text('''SELECT batch_id,row_id,decision,actor_id,changed_at
+                FROM lab_source_changes WHERE oil_sample_id=:id ORDER BY changed_at,id'''),dict(id=sample['id'])).mappings()]
+            return json.loads(dumped(dict(provenance=sample['import_provenance'],publications=publications,changes=changes)))
 
     def original(self,actor,barcode,file_id):
         file_id=self.o._uuid(file_id)

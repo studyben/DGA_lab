@@ -2,13 +2,14 @@
 import json
 from uuid import UUID
 from sqlalchemy import text
+from .ordering import span, latest
 from .rules import encode, HealthError
 from .health import assess, SEVERITY, latest_groups
 
 
 def observe(engine, assets, laboratory, actor, now):
     contexts = assets.alarm_assets(actor, now)
-    points = tuple(p for p in laboratory.finalized_measurements_for_assets(actor, tuple(UUID(a['id']) for a in contexts)) if p.sampled_at <= now)
+    points = tuple(p for p in laboratory.finalized_measurements_for_assets(actor, tuple(UUID(a['id']) for a in contexts)) if span(p)[1] <= now)
     with engine.connect() as c:
         rules = tuple(dict(r) for r in c.execute(text("SELECT * FROM health_rule_versions WHERE state='ACTIVE' AND effective_from<=:at AND (effective_to IS NULL OR :at<effective_to) ORDER BY id"), {'at': now}).mappings())
     return contexts, points, rules

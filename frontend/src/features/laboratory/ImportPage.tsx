@@ -4,6 +4,9 @@ import {ImportError,importRoot,readImport,sendImport,uploadOriginal} from './imp
 import {fileMetadata,forgetIntent,loadIntent,prepareIntent,retainIntent,sameOriginal,type ImportIntent} from './importIntent';
 import type {Batch,CreateInput,FileRole,InputFormat,Operation,OriginalFile,Page,Purpose,Revision,SourceDecision,SourcePage,TemporalEvidence,StagedRow,StagedIssue,SamplesPage,SampleDetail,UnassignedPage,IssuesPage} from './importTypes';
 import './imports.css';
+import {MethodReview,Progress,ReviewState} from './ImportResolution';
+import {OfficialAssetSelector} from '../assets/OfficialAssetSelector';
+import type {RevisionInput} from './importTypes';
 import {ImportPublication} from './ImportPublication';
 import type {PublicationCommand} from './importTypes';
 
@@ -109,14 +112,14 @@ function RevisionSnapshot({value}:{value:unknown}){
 }
 
 
-const previewKeys=['sample_page','test_page','unassigned_page','issue_page','sample','row','field','view','sample_severity','issue_severity','issue_code','issue_sheet','issue_row'] as const;
-type PreviewContext={sample_page:number;test_page:number;unassigned_page:number;issue_page:number;sample:string;row:string;field:string;view:string;sample_severity:string;issue_severity:string;issue_code:string;issue_sheet:string;issue_row:string};
+const previewKeys=['sample_page','test_page','unassigned_page','issue_page','sample','row','field','view','disposition','sample_severity','issue_severity','issue_code','issue_sheet','issue_row'] as const;
+type PreviewContext={sample_page:number;test_page:number;unassigned_page:number;issue_page:number;sample:string;row:string;field:string;view:string;disposition:string;sample_severity:string;issue_severity:string;issue_code:string;issue_sheet:string;issue_row:string};
 function previewContext():PreviewContext{
   const q=new URLSearchParams(location.search);
   const page=(key:string)=>{const n=Number(q.get(key)??1);return Number.isInteger(n)&&n>=1&&n<=100000?n:1;};
   return {sample_page:page('sample_page'),test_page:page('test_page'),unassigned_page:page('unassigned_page'),issue_page:page('issue_page'),
     sample:q.get('sample')??'',row:q.get('row')??'',field:q.get('field')??'',view:q.get('view')==='unassigned'?'unassigned':'samples',
-    sample_severity:q.get('sample_severity')??'',issue_severity:q.get('issue_severity')??'',issue_code:q.get('issue_code')??'',issue_sheet:q.get('issue_sheet')??'',issue_row:q.get('issue_row')??''};
+    disposition:q.get('disposition')??'',sample_severity:q.get('sample_severity')??'',issue_severity:q.get('issue_severity')??'',issue_code:q.get('issue_code')??'',issue_sheet:q.get('issue_sheet')??'',issue_row:q.get('issue_row')??''};
 }
 function evidenceText(value:unknown):string{
   if(value==='')return '空白';
@@ -124,6 +127,7 @@ function evidenceText(value:unknown):string{
   return typeof value==='object'?JSON.stringify(value,null,2):String(value);
 }
 function validationLabel(batch:Batch){
+  if(batch.cancel_reason)return '已取消剩余资料';
   if(batch.validation_state==='QUEUED')return '校验已排队';
   if(batch.validation_state==='RUNNING')return '正在校验';
   if(batch.validation_state==='FAILED')return '校验未完成，可重新校验';
@@ -131,7 +135,7 @@ function validationLabel(batch:Batch){
   return batch.stale?'上次结果已过期，待重新校验':'尚未校验';
 }
 function revisionSignature(batch:Batch){
-  return JSON.stringify([batch.id,batch.revision,batch.current_job?.id,batch.validation_state,batch.validation_current,batch.summary?.last_job_id]);
+  return JSON.stringify([batch.id,batch.revision,batch.current_job?.id,batch.validation_state,batch.validation_current,batch.summary?.last_job_id,batch.updated_at]);
 }
 function TemporalValues({values}:{values:Record<string,TemporalEvidence>}){
   return <div className="lab-import-temporal">{Object.entries(values).map(([field,v])=><section key={field}><h5>{field}</h5><dl>
@@ -141,8 +145,9 @@ function TemporalValues({values}:{values:Record<string,TemporalEvidence>}){
 }
 function RowEvidence({row,title,onReview,disabled}:{row:StagedRow;title:string;onReview?:(row:StagedRow)=>void;disabled?:boolean}){
   const p=row.parsed_values;
-  const ordinary=Object.entries(p).filter(([key])=>!['temporal','measurements','reports','asset','source_evidence'].includes(key));
+  const ordinary=Object.entries(p).filter(([key])=>!['temporal','measurements','reports','asset','source_evidence','ready_for_review'].includes(key));
   return <section aria-label={title} className="lab-import-row-evidence"><h4 id={'evidence-'+row.id} tabIndex={-1}>{row.sheet} 第{row.row_number}行 · {row.external_test_id??row.external_sample_id??'身份未提供'}</h4>
+    {row.sheet==='油样信息'&&<p className="lab-help-text">方法批量关联在本行上方。选择“核对油样”可搜索正式设备。若有多次同类型检测，请在下方逐行核对采用结果。</p>}
     {onReview&&<button type="button" disabled={disabled} onClick={()=>onReview(row)}>{row.sheet==='油样信息'?'核对油样 ':'核对检测 '}{row.external_test_id??row.external_sample_id??'第'+row.row_number+'行'}</button>}
     {row.stale&&<p className="lab-import-stale">旧版证据，不能作为当前校验结论。</p>}
     <p>来源原件 ID：<code>{row.file_id}</code>来源实验室稳定 ID：<code>{row.source_lab_id??'未确认'}</code></p>
@@ -165,7 +170,7 @@ function TestRows({rows,selected,onSelect,label}:{rows:StagedRow[];selected:stri
 }
 
 type ReviewScalar=string|boolean|number|null;
-type RowDraft={batch_id:string;row_id:string;sheet?:string;row_number?:number;expected_revision:number;reason:string;baseline:Record<string,unknown>;values:Record<string,ReviewScalar>;touched:string[]};
+type RowDraft={sampledInstant?:string|null;batch_id:string;row_id:string;sheet?:string;row_number?:number;expected_revision:number;reason:string;baseline:Record<string,unknown>;values:Record<string,ReviewScalar>;touched:string[]};
 const reviewLimits:Record<string,number>={source_lab_key:80,external_sample_id:160,external_test_id:160,source_lab_name:200,source_site_name:200,source_whole_unit_serial:160,source_transformer_serial:160,system_asset_number:80,sampled_at:80,measured_at:80,received_at:80,sampled_timezone:100,measured_timezone:100,received_timezone:100,source_method:160,source_method_version:80,source_instrument:160,source_analyst:150,source_qa:2000,notes:2000,source_note:2000,report_filenames:32767};
 function reviewLimit(field:string){return reviewLimits[field]??(field.endsWith('_value')?128:field.endsWith('_unit')?40:32767);}
 function changedValues(draft:RowDraft){
@@ -185,10 +190,10 @@ function rowReviewErrors(draft:RowDraft){
 function draftFromRow(row:StagedRow,revision:number):RowDraft{
   const values:Record<string,ReviewScalar>={};
   for(const [key,value] of Object.entries(row.reviewed_values))values[key]=value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isInteger(value)?value:evidenceText(value);
-  return {batch_id:row.batch_id,row_id:row.id,sheet:row.sheet,row_number:row.row_number,expected_revision:revision,reason:'',baseline:{...row.reviewed_values},values,touched:[]};
+  return {sampledInstant:row.stale?null:row.parsed_values.temporal?.sampled_at?.utc_instant,batch_id:row.batch_id,row_id:row.id,sheet:row.sheet,row_number:row.row_number,expected_revision:revision,reason:'',baseline:{...row.reviewed_values},values,touched:[]};
 }
 function draftFromIntent(value:ImportIntent,revision?:number):RowDraft|null{
-  if(value.action!=='REVISE'||!value.payload.changes?.length)return null;
+  if(value.action!=='REVISE'||value.payload.changes?.length!==1)return null;
   const change=value.payload.changes[0];
   return {batch_id:value.batch_id,row_id:change.row_id,expected_revision:revision??value.payload.expected_revision,reason:value.payload.reason,baseline:{},values:{...change.values},touched:Object.keys(change.values)};
 }
@@ -205,6 +210,17 @@ function RowEditor({draft,disabled,onChange,onSave,onClose}:{draft:RowDraft;disa
   return <section className="lab-import-editor" aria-label="本行核对"><h3 id="lab-import-row-editor-heading" tabIndex={-1}>{draft.sheet?'核对 '+draft.sheet+' 第'+draft.row_number+'行':'恢复的原请求行'}</h3>
     <p>行 ID：<code>{draft.row_id}</code>本请求基于版本 {draft.expected_revision}。仅明确改动的字段会保存；原始值和原件保持保留，保存后须显式重新校验。</p>
     {!draft.sheet&&<p>这里保留原请求中提交的字段与原因；未知结果不会用最新资料重建。需要其他字段时，可在明确拒绝并准备新请求后重新打开完整行。</p>}
+    {draft.sheet&&<p className="lab-help-text">时间请填原件中的完整时刻，如 YYYY-MM-DDTHH:mm:ss 加明确偏移。无偏移须核实来源时区。只有日期时填写 YYYY-MM-DD，请勿补造午夜。</p>}
+    {draft.sheet==='油样信息'&&<fieldset disabled={disabled}>
+      {draft.sampledInstant&&!draft.touched.some(k=>['sampled_at','sampled_timezone'].includes(k))
+        ?<OfficialAssetSelector key={draft.row_id} sampledAt={draft.sampledInstant} onSelect={({asset})=>{
+          const fields={formal_asset_id:asset.id,system_asset_number:asset.system_asset_number};
+          onChange({...draft,values:{...draft.values,...fields},touched:[...new Set([...draft.touched,...Object.keys(fields)])]});
+        }}/>
+        :<p>仅日期请填写下方正式资产编号或资产 ID。提供完整时刻后可按当时的安装关系搜索。</p>}
+      {draft.touched.includes('formal_asset_id')&&<p role="status">已选资产编号 {draft.values.system_asset_number}，请填写原因并保存本行核对。</p>}
+    </fieldset>}
+    {draft.sheet==='检测结果'&&<p className="lab-help-text">同类复测只选一条采用结果，将该行 report_selected 设为 TRUE，其余设为 FALSE。可在关联检测区批量选择方法版本。</p>}
     <fieldset disabled={disabled}><legend>本行核对值</legend><div className="lab-import-editor-fields">{Object.entries(draft.values).map(([field,value])=>{
       const valueText=value===null?'':String(value),choices=options(field),max=reviewLimit(field),count=[...valueText].length;
       const multiline=['notes','source_note','source_qa','report_filenames'].includes(field);
@@ -222,7 +238,7 @@ function RowEditor({draft,disabled,onChange,onSave,onClose}:{draft:RowDraft;disa
   </section>;
 }
 
-function ImportPreview({batch,onBatch,locked,onValidate,onReview,chosen,onChoose}:{batch:Batch;onBatch:(value:Batch,expectedSignature?:string)=>void;locked:boolean;onValidate:()=>void;onReview:(row:StagedRow)=>void;chosen:string[];onChoose:(id:string,checked:boolean)=>void}){
+function ImportPreview({batch,onBatch,locked,onValidate,onReview,chosen,onChoose,onMethods,editing}:{onMethods:(input:RevisionInput)=>void;editing:boolean;batch:Batch;onBatch:(value:Batch,expectedSignature?:string)=>void;locked:boolean;onValidate:()=>void;onReview:(row:StagedRow)=>void;chosen:string[];onChoose:(id:string,checked:boolean)=>void}){
   const [ctx,setCtx]=useState<PreviewContext>(previewContext),[sampleRows,setSampleRows]=useState<SamplesPage|null>(null);
   const [detail,setDetail]=useState<SampleDetail|null>(null),[orphans,setOrphans]=useState<UnassignedPage|null>(null),[issues,setIssues]=useState<IssuesPage|null>(null);
   const [loading,setLoading]=useState(false),[error,setError]=useState(''),[pollError,setPollError]=useState(''),[retry,setRetry]=useState(0),[pollRetry,setPollRetry]=useState(0);
@@ -249,7 +265,7 @@ function ImportPreview({batch,onBatch,locked,onValidate,onReview,chosen,onChoose
     const id=++request.current,controller=new AbortController();let active=true;setLoading(true);setError('');
     async function load(){try{
       const [s,u,i,d]=await Promise.all([
-        readImport<SamplesPage>('/'+batch.id+'/samples?'+queryString({page:ctx.sample_page,severity:ctx.sample_severity}),controller.signal),
+        readImport<SamplesPage>('/'+batch.id+'/samples?'+queryString({page:ctx.sample_page,severity:ctx.sample_severity,disposition:ctx.disposition}),controller.signal),
         readImport<UnassignedPage>('/'+batch.id+'/unassigned-tests?page='+ctx.unassigned_page,controller.signal),
         readImport<IssuesPage>('/'+batch.id+'/issues?'+queryString({page:ctx.issue_page,severity:ctx.issue_severity,code:ctx.issue_code,sheet:ctx.issue_sheet,row_id:ctx.issue_row}),controller.signal),
         ctx.sample?readImport<SampleDetail>('/'+batch.id+'/samples/'+ctx.sample+'?test_page='+ctx.test_page,controller.signal):Promise.resolve(null)]);
@@ -270,7 +286,7 @@ function ImportPreview({batch,onBatch,locked,onValidate,onReview,chosen,onChoose
   },[loading,ctx.row,ctx.field,detail,orphans]);
   function locate(i:StagedIssue){
     if(!i.row_id){const h=previewRoot.current?.querySelector<HTMLElement>('#lab-import-issues-heading');h?.focus();h?.scrollIntoView({block:'start'});return;}
-    if(i.sample_row_id)update({view:'samples',sample:i.sample_row_id,sample_page:i.sample_page??1,test_page:i.test_page??1,row:i.row_id,field:i.field??'',sample_severity:''});
+    if(i.sample_row_id)update({view:'samples',sample:i.sample_row_id,sample_page:i.sample_page??1,test_page:i.test_page??1,row:i.row_id,field:i.field??'',sample_severity:'',disposition:''});
     else if(i.unassigned_page)update({view:'unassigned',unassigned_page:i.unassigned_page,row:i.row_id,field:i.field??''});
     else setError('此问题尚无可用的行定位，请刷新问题清单；原件仍保留。');
   }
@@ -279,6 +295,12 @@ function ImportPreview({batch,onBatch,locked,onValidate,onReview,chosen,onChoose
   const current=batch.validation_current===true&&sampleRows?.validation_current===true&&sampleRows.result_job_id===job?.id&&!stale;
   const selectedTest=(ctx.view==='unassigned'?orphans?.items:detail?.tests.items)?.find(r=>r.id===ctx.row);
   return <div ref={previewRoot} className="lab-import-preview">
+    <section aria-label="批次续办" className="lab-import-review">
+      <h3>批次续办</h3><Progress batch={batch}/>
+      <p>当前原件 {batch.active_files?.length??0} 份 · {batch.validation_current?'已校验':'待校验'}{batch.stale?'，待处理数来自上次校验':''}</p>
+      <p className="lab-help-text">新增与引用按已提交的油样去重。跳过统计曾重复提交的油样，可与前两项重叠。待处理包含上次校验后尚未提交的油样。批次提交完成后仍可选择已有未定稿油样继续整体定稿。</p>
+      {current&&<a download href={importRoot+'/'+batch.id+'/issues/export?expected_revision='+batch.revision}>下载全部问题清单（JSON）</a>}
+    </section>
     <section className="lab-import-validation" aria-label="暂存校验状态"><h3>{validationLabel(batch)}</h3>
       <p>校验只核对当前采用的原件，结果仍属于暂存。正式油样、检测、报告与分析记录保持原状。</p>
       <button type="button" disabled={locked||batch.manifest_state!=='COMPLETE'||['QUEUED','RUNNING'].includes(batch.validation_state)} onClick={onValidate}>{batch.validation_state==='NOT_REQUESTED'?'校验暂存资料':'重新校验暂存资料'}</button>
@@ -301,28 +323,34 @@ function ImportPreview({batch,onBatch,locked,onValidate,onReview,chosen,onChoose
       <label>问题代码<input value={ctx.issue_code} onChange={e=>update({issue_code:e.target.value,issue_page:1})}/></label>
       <label>问题业务表<select aria-label="问题业务表" value={ctx.issue_sheet} onChange={e=>update({issue_sheet:e.target.value,issue_page:1})}><option value="">全部</option><option>油样信息</option><option>检测结果</option></select></label>
       <label>问题行 ID<input value={ctx.issue_row} onChange={e=>update({issue_row:e.target.value,issue_page:1})}/></label></div>
-      {issues&&<><p>当前筛选：错误 {issues.severity_counts.ERROR} / 警告 {issues.severity_counts.WARNING} / 提示 {issues.severity_counts.INFO}。</p><table aria-label="暂存校验问题"><thead><tr><th>问题与级别</th><th>原件位置</th><th>原值与建议</th><th>定位</th></tr></thead><tbody>{issues.items.map(i=><tr key={i.id}>
+      {issues&&<><p>当前筛选：错误 {issues.severity_counts.ERROR} / 警告 {issues.severity_counts.WARNING} / 提示 {issues.severity_counts.INFO}。</p><table aria-label="暂存校验问题"><thead><tr><th>问题与级别</th><th>原件位置</th><th>原值、核对值与建议</th><th>定位</th></tr></thead><tbody>{issues.items.map(i=><tr key={i.id}>
         <td>{i.severity} · <strong>{i.code}</strong><small>{i.message}</small></td><td>{i.sheet??'文件'} {i.row_number?'第'+i.row_number+'行':''} · {i.field??''}<code>{i.file_id}</code></td>
-        <td><pre>{evidenceText(i.raw_value)}</pre><small>{i.suggestion}</small></td><td><button type="button" onClick={()=>locate(i)}>{i.row_id?'定位 '+i.sheet+' 第'+i.row_number+'行 '+(i.field||'整行'):'查看文件问题'}</button></td></tr>)}</tbody></table>
+        <td>原值<pre>{evidenceText('original_value' in i?i.original_value:i.raw_value)}</pre>
+          {'reviewed_value' in i&&<>核对值<pre>{evidenceText(i.reviewed_value)}</pre></>}<small>{i.suggestion}</small></td><td><button type="button" onClick={()=>locate(i)}>{i.row_id?'定位 '+i.sheet+' 第'+i.row_number+'行 '+(i.field||'整行'):'查看文件问题'}</button></td></tr>)}</tbody></table>
         {issues.total===0&&<p>{job?.state==='COMPLETE'?'当前筛选没有问题。':'校验完成后显示问题。'}</p>}<Pager page={ctx.issue_page} total={issues.total} pageSize={50} label="问题" onPage={page=>update({issue_page:page})}/></>}
     </section>
     <div className="lab-import-preview-nav"><button type="button" onClick={()=>update({view:'samples',row:ctx.sample,field:''})}>查看油样与关联检测</button>
       <button type="button" onClick={()=>update({view:'unassigned',row:'',field:''})}>查看未关联检测</button><span>未关联检测共 {sampleRows?.unassigned_test_total??0} 条，独立保留并可分页查看。</span></div>
     {ctx.view==='samples'&&<section aria-label="暂存油样清单"><h3>暂存油样清单</h3>
+      <label>油样处理状态<select value={ctx.disposition} onChange={e=>update({disposition:e.target.value,sample_page:1,sample:'',row:'',field:'',test_page:1})}>
+        <option value="">全部状态</option><option value="READY">合格</option><option value="BLOCKED">待处理</option><option value="DUPLICATE">重复</option>
+      </select></label>
       <label>油样问题级别<select aria-label="油样问题级别" value={ctx.sample_severity} onChange={e=>update({sample_severity:e.target.value,sample_page:1,sample:'',row:'',field:'',test_page:1})}><option value="">全部油样</option><option value="ERROR">有错误</option><option value="WARNING">有警告</option><option value="INFO">有提示</option></select></label>
       {sampleRows&&<><table aria-label="暂存油样"><thead><tr><th>来源样品 ID</th><th>来源行</th><th>完整检测数</th><th>问题</th><th>证据</th></tr></thead><tbody>{sampleRows.items.map(s=><tr key={s.id}>
-        <td><label className="lab-import-choice"><input type="checkbox" aria-label={'选择完整油样 '+(s.external_sample_id??'第'+s.row_number+'行')} checked={chosen.includes(s.id)} disabled={locked||!current} onChange={e=>onChoose(s.id,e.target.checked)}/>{s.external_sample_id??'未提供'}</label><small>{evidenceText(s.parsed_values.source_lab_key)}</small></td><td>油样信息 第{s.row_number}行<small>{s.parsed_values.reports?.length?s.parsed_values.reports.map(r=>
-          r.filename+(r.state==='MATCHED'?'（已匹配）':'（待补传）')).join('、'):'未声明 PDF'}</small></td><td>{s.related_test_count}</td><td>错误 {s.issue_counts.ERROR} / 警告 {s.issue_counts.WARNING}</td><td><button type="button" onClick={()=>update({sample:s.id,row:s.id,field:'',test_page:1})}>查看油样 {s.external_sample_id??'第'+s.row_number+'行'}</button></td></tr>)}</tbody></table>
+        <td><label className="lab-import-choice"><input type="checkbox" aria-label={'选择完整油样 '+(s.external_sample_id??'第'+s.row_number+'行')} checked={chosen.includes(s.id)} disabled={locked||!current} onChange={e=>onChoose(s.id,e.target.checked)}/>{s.external_sample_id??'未提供'}</label><small>{evidenceText(s.parsed_values.source_lab_key)}</small><ReviewState row={s}/></td><td>油样信息 第{s.row_number}行<small>{s.parsed_values.reports?.length?s.parsed_values.reports.map(r=>
+          r.filename+(r.state==='MATCHED'?'（已匹配）':'（待补传）')).join('、'):'未声明 PDF'}</small></td><td>{s.related_test_count}</td><td>错误 {s.issue_counts.ERROR} / 警告 {s.issue_counts.WARNING} / 提示 {s.issue_counts.INFO}</td><td><button type="button" onClick={()=>update({sample:s.id,row:s.id,field:'',test_page:1})}>查看油样 {s.external_sample_id??'第'+s.row_number+'行'}</button></td></tr>)}</tbody></table>
         {sampleRows.total===0&&<p>当前筛选暂无可显示油样；未关联检测和文件问题仍可独立查看。</p>}<Pager page={ctx.sample_page} total={sampleRows.total} label="油样" onPage={page=>update({sample_page:page,sample:'',row:'',field:'',test_page:1})}/></>}
     </section>}
-    {ctx.view==='samples'&&detail&&<section aria-label="油样与关联检测预览"><h3>油样 {detail.sample.external_sample_id??'未提供'} · 完整关联检测 {detail.tests.total} 条</h3><RowEvidence row={detail.sample} title="油样原始与解析证据" onReview={onReview} disabled={locked}/>
+    {current&&<MethodReview key={signature} batch={batch} disabled={locked||editing||loading||!!error}
+      rows={ctx.view==='samples'?(detail?.tests.items??[]):(orphans?.items??[])} save={onMethods}/>}
+    {ctx.view==='samples'&&detail&&<section aria-label="油样与关联检测预览"><h3>油样 {detail.sample.external_sample_id??'未提供'} · 完整关联检测 {detail.tests.total} 条</h3><RowEvidence row={detail.sample} title="油样原始与解析证据" onReview={onReview} disabled={locked||loading||!!error}/>
       <h4>关联检测</h4><TestRows rows={detail.tests.items} selected={ctx.row} label="关联检测" onSelect={r=>update({row:r.id,field:''})}/>
       <Pager page={ctx.test_page} total={detail.tests.total} label="关联检测" onPage={page=>update({test_page:page,row:detail.sample.id,field:''})}/>
-      {selectedTest&&<RowEvidence row={selectedTest} title="检测原始与解析证据" onReview={onReview} disabled={locked}/>}</section>}
+      {selectedTest&&<RowEvidence row={selectedTest} title="检测原始与解析证据" onReview={onReview} disabled={locked||loading||!!error}/>}</section>}
     {ctx.view==='unassigned'&&<section aria-label="未关联检测"><h3>未关联检测</h3><p>无法唯一关联到样品的完整检测仍保留原始行和问题；不自动忽略或合并。</p>
       {orphans&&<><TestRows rows={orphans.items} selected={ctx.row} label="未关联完整检测" onSelect={r=>update({row:r.id,field:''})}/>{orphans.total===0&&<p>暂无未关联检测。</p>}
         <Pager page={ctx.unassigned_page} total={orphans.total} label="未关联检测" onPage={page=>update({unassigned_page:page,row:'',field:''})}/></>}
-      {selectedTest&&<RowEvidence row={selectedTest} title="检测原始与解析证据" onReview={onReview} disabled={locked}/>}</section>}
+      {selectedTest&&<RowEvidence row={selectedTest} title="检测原始与解析证据" onReview={onReview} disabled={locked||loading||!!error}/>}</section>}
   </div>;
 }
 
@@ -383,6 +411,7 @@ export function ImportPage(){
     }catch(e){if(mounted.current&&version===detailRequest.current)setError(text(e));}
     finally{if(mounted.current&&version===detailRequest.current)setLoading(false);}
   },[]);
+  useEffect(()=>setStopReason(''),[batch?.id]);
   useEffect(()=>setChosen([]),[batch?.id,batch?.revision,batch?.current_job?.id]);
   const finish=useCallback(async(op:Operation,owner:symbol)=>{
     if(!mounted.current||flight.current!==owner)return;
@@ -391,10 +420,10 @@ export function ImportPage(){
       if(op.action==='PUBLISH')setChosen([]);
       if(retained.current?.action==='REVISE'&&retained.current.payload.changes?.length)setEditing(null);
       forgetIntent(actor);remember(null);
-      setMessage(op.action==='PUBLISH'?'正式导入已确认完成，请在结果中打开油样。':op.action==='VALIDATE'?'校验请求已确认排队。当次操作结果保持 QUEUED；当前任务进度见下方。':op.action==='RECEIVE'?'原件已确认保存。收件结果与当前批次版本分别显示。':'请求已确认保存。');
+      setMessage(op.action==='CANCEL'?'已停止剩余导入，保留已成功的油样和全部原件。':op.action==='PUBLISH'?'正式导入已确认完成，请在结果中打开油样。':op.action==='VALIDATE'?'校验请求已确认排队。当次操作结果保持 QUEUED；当前任务进度见下方。':op.action==='RECEIVE'?'原件已确认保存。收件结果与当前批次版本分别显示。':'请求已确认保存。');
       if(op.result?.batch_id)await open(op.result.batch_id);
       if(flight.current===owner)await refreshList();
-    }else if(op.state==='REJECTED')setError('原请求已明确拒绝：'+(op.action==='RECEIVE'?new ImportError(op.result?.code??'',op.result?.status??422).message:op.result?.code??'请核对资料')+'。保留原输入；可加载最新批次后准备新的核对。');
+    }else if(op.state==='REJECTED')setError('原请求已明确拒绝：'+(['RECEIVE','PUBLISH','CANCEL'].includes(op.action)?new ImportError(op.result?.code??'',op.result?.status??422).message:op.result?.code??'请核对资料')+'。保留原输入；可加载最新批次后准备新的核对。');
     else setMessage('原操作尚未确认完成。请保留请求；上传恢复须重新选择完全相同的原件。');
   },[actor,open,refreshList,remember]);
   const recover=useCallback(async(value:ImportIntent,restoreInputs=false)=>owned(async owner=>{
@@ -555,6 +584,13 @@ export function ImportPage(){
     }
     setError('');setEditing(draftFromRow(row,batch.revision));
   }
+  async function saveMethods(payload:RevisionInput){
+    if(!batch||retained.current||storageBlocked||editingRef.current)return;
+    await owned(async owner=>{
+      try{await run(prepareIntent({action:'REVISE',batch_id:batch.id,payload}),owner);}
+      catch(e){if(flight.current===owner)setError(text(e));}
+    });
+  }
   async function saveRow(){
     const draft=editingRef.current;
     if(!batch||!draft||draft.batch_id!==batch.id||retained.current||storageBlocked)return;
@@ -579,6 +615,14 @@ export function ImportPage(){
     });
   }
 
+  const [stopReason,setStopReason]=useState('');
+  async function stopBatch(){
+    if(!batch||retained.current||storageBlocked||!stopReason.trim())return;
+    await owned(async owner=>{
+      try{await run(prepareIntent({action:'CANCEL',batch_id:batch.id,payload:{expected_revision:batch.revision,reason:stopReason.trim()}}),owner);}
+      catch(e){if(flight.current===owner)setError(text(e));}
+    });
+  }
   async function publishSelected(payload:PublicationCommand){
     if(!batch||retained.current||storageBlocked)return;
     await owned(async owner=>{
@@ -599,7 +643,7 @@ export function ImportPage(){
     {error&&<p className="lab-import-alert" role="alert">{error}</p>}
     {message&&<p className="lab-import-status" role="status">{message}</p>}
     {intent&&<section className="panel lab-import-recovery" aria-label="未确认操作">
-      <h2>恢复原请求</h2><p>类型：{intent.action==='CREATE'?'创建批次':intent.action==='RECEIVE'?'保存原件':intent.action==='VALIDATE'?'校验资料':intent.action==='PUBLISH'?'发布完整油样':'保存核对'}。保留原 key 和原请求，不会自动重复创建。</p>
+      <h2>恢复原请求</h2><p>类型：{intent.action==='CANCEL'?'取消剩余导入':intent.action==='CREATE'?'创建批次':intent.action==='RECEIVE'?'保存原件':intent.action==='VALIDATE'?'校验资料':intent.action==='PUBLISH'?'发布完整油样':'保存核对'}。保留原 key 和原请求，不会自动重复创建。</p>
       {intent.action==='RECEIVE'&&<p>请重新选择：{intent.payload.filename} · {intent.payload.byte_size} 字节 · SHA256 <code>{intent.payload.sha256}</code></p>}
       <button disabled={busy} onClick={()=>void recover(intent)}>查询未确认操作</button>
       <button disabled={busy||operation?.state==='REJECTED'} onClick={()=>void retry(intent)}>原样重试请求</button>
@@ -607,7 +651,7 @@ export function ImportPage(){
       {intent.action==='RECEIVE'&&(!batch||intent.payload.role==='PDF')&&<label>重新选择同一原件<input type="file" accept={intent.payload.role==='PDF'?'.pdf':intent.payload.role==='WORKBOOK'?'.xlsx':'.csv'} onChange={e=>setSelected(old=>({...old,[intent.payload.role]:e.target.files?.[0]}))}/></label>}
     </section>}
     {operation?.state==='COMPLETED'&&operation.action!=='PUBLISH'&&<p className="lab-import-operation">已确认操作：{operation.result?.outcome} · 当次生效版本 {operation.result?.applied_revision}；当前批次版本见下方。</p>}
-    {operation?.state==='COMPLETED'&&operation.action==='PUBLISH'&&<section className="panel" aria-label="正式导入结果"><h2>正式导入结果</h2><p>{operation.result?.target==='FINALIZE'?'已整体定稿；分析使用已采用结果。':'已导入为未定稿。'}</p><ul>{operation.result?.items?.map(item=><li key={item.row_id}><a href={'/lab/workbench?barcode='+encodeURIComponent(item.barcode)}>{item.barcode}</a> · {{IMPORTED:'已导入',FINALIZED:'已定稿',SKIPPED:'已存在，跳过'}[item.outcome]??item.outcome}</li>)}</ul></section>}
+    {operation?.state==='COMPLETED'&&operation.action==='PUBLISH'&&<section className="panel" aria-label="正式导入结果"><h2>正式导入结果</h2><p>{operation.result?.target==='FINALIZE'?'已整体定稿；分析使用已采用结果。':'已导入为未定稿。'}</p><ul>{operation.result?.items?.map(item=><li key={item.row_id}><a href={'/lab/workbench?barcode='+encodeURIComponent(item.barcode)}>{item.barcode}</a> · {{UPDATED:'已更新',IMPORTED:'已导入',FINALIZED:'已定稿',SKIPPED:'已存在，跳过'}[item.outcome]??item.outcome}</li>)}</ul></section>}
     {!batch&&<section className="panel" aria-label="创建暂存批次"><h2>创建暂存批次</h2>
       <form onSubmit={e=>void create(e)}>
         <fieldset disabled={locked}><legend>批次元数据</legend><div className="lab-import-grid">
@@ -623,10 +667,16 @@ export function ImportPage(){
     </section>}
     {loading&&<p role="status">正在读取暂存批次…</p>}
     {batch&&<section className="panel" aria-label="当前暂存批次"><h2>当前暂存批次</h2>
+      {batch.cancel_reason?<p role="status">已取消剩余导入 · {batch.cancel_reason}。已发布油样和原件保留。</p>:batch.business_state!=='COMPLETE'&&<details><summary>取消剩余导入</summary>
+        <p>停止本批尚未提交的资料，保留原件和已发布油样，不撤回定稿。本操作不可撤销。</p>
+        <label>取消原因<input maxLength={1000} value={stopReason} disabled={locked} onChange={e=>setStopReason(e.target.value)}/></label>
+        <button disabled={locked||!!editing||!stopReason.trim()} onClick={()=>void stopBatch()}>确认取消剩余导入</button>
+      </details>}
       <dl className="lab-import-facts"><div><dt>批次 ID</dt><dd><code>{batch.id}</code></dd></div><div><dt>当前版本</dt><dd>{batch.revision}</dd></div><div><dt>用途与格式</dt><dd>{purposeLabel[batch.purpose]} · {batch.input_format}</dd></div><div><dt>原件清单</dt><dd>{batch.manifest_state==='COMPLETE'?'当前采用的原件已齐备（仅指数据表，PDF 见校验结果）':batch.manifest_state==='PARTIAL'?'当前采用的原件尚缺一份':'尚无已确认采用的原件'} · {{STAGED:'尚未发布',PARTIAL:'已部分发布',COMPLETE:'已全部发布'}[batch.business_state]}</dd></div><div><dt>来源时区</dt><dd>{batch.source_timezone??'未提供'} · {batch.source_timezone_confirmed?'已核实':'未核实'}</dd></div></dl>
       <button disabled={busy||loading} onClick={()=>void open(batch.id,filePage,revisionPage)}>刷新当前批次</button>
       <button disabled={locked} onClick={()=>{if(editingRef.current&&Object.keys(changedValues(editingRef.current)).length){setError('请先保存或明确关闭本行核对。');return;}setEditing(null);detailRequest.current++;setBatch(null);setBatchId('');setSelected({});setDecisions([]);setReviewDecisions([]);setReviewReason('');const u=new URL(location.href);u.searchParams.delete('batch');window.history.replaceState(null,'',u);}}>准备另一批次</button>
       <section aria-label="当前采用的原件"><h3>当前采用的原件</h3>{batch.active_files?.length?<ul>{batch.active_files.map(f=><li key={f.id}>{labels[f.role]}：{f.filename} · {f.byte_size} 字节 · 已确认保存</li>)}</ul>:<p>尚未选择已确认的原件。</p>}</section>
+      {!batch.cancel_reason&&<>
       <div className="lab-import-upload">{roles.map(role=><fieldset key={role} disabled={busy||(!!intent&&!(intent.action==='RECEIVE'&&intent.payload.role===role))}>
         <legend>{labels[role]}原件</legend><label>选择{labels[role]}原件<input type="file" accept={role==='WORKBOOK'?'.xlsx':'.csv'} onChange={e=>setSelected(old=>({...old,[role]:e.target.files?.[0]}))}/></label>
         <button disabled={locked||!selected[role]} onClick={()=>void upload(role)}>保存{labels[role]}原件</button>
@@ -643,7 +693,7 @@ export function ImportPage(){
         {pdfStatus&&<p role="status">{pdfStatus}</p>}
       </fieldset>
       {progress!==null&&<div role="status"><progress max={100} value={progress}/><p>原件字节已发送 {progress}%{progress===100?'，正在等待服务器确认收件。':'。此进度不代表已保存。'}</p></div>}
-      <>{editing&&editing.batch_id===batch.id&&<RowEditor draft={editing} disabled={locked} onChange={setEditing} onSave={()=>void saveRow()} onClose={()=>setEditing(null)}/>}<ImportPreview key={batch.id} batch={batch} onBatch={acceptBatch} locked={locked} onValidate={()=>void validate()} onReview={startReview} chosen={chosen} onChoose={choose}/><ImportPublication key={batch.id+':'+batch.revision} batch={batch} selected={chosen} locked={locked||!!editing} onClear={()=>setChosen([])} onPublish={value=>void publishSelected(value)}/></>
+      <>{editing&&editing.batch_id===batch.id&&<RowEditor draft={editing} disabled={locked} onChange={setEditing} onSave={()=>void saveRow()} onClose={()=>setEditing(null)}/>}<ImportPreview key={batch.id} batch={batch} onBatch={acceptBatch} locked={locked} onValidate={()=>void validate()} editing={!!editing} onMethods={input=>void saveMethods(input)} onReview={startReview} chosen={chosen} onChoose={choose}/><ImportPublication key={batch.id+':'+batch.revision} batch={batch} selected={chosen} locked={locked||!!editing} onClear={()=>setChosen([])} onPublish={value=>void publishSelected(value)}/></>
       <h3>已确认的来源身份</h3>{batch.source_labs?.length?<ul>{batch.source_labs.map(s=><li key={s.source_lab_key}><strong>{s.source_lab_key}</strong> → {s.display_name} · {s.source_kind==='IN_HOUSE'?'内部':'第三方'}<code>{s.source_lab_id}</code></li>)}</ul>:<p>尚未确认来源身份。</p>}
       <details className="lab-import-review"><summary>核对用途、来源时区与身份</summary><fieldset disabled={locked}><legend>本次元数据核对</legend>
         <div className="lab-import-grid"><label>核对导入用途<select aria-label="核对导入用途" value={reviewPurpose} onChange={e=>setReviewPurpose(e.target.value as Purpose)}><option value="HISTORICAL">历史资料</option><option value="DAILY">日常检测资料</option></select></label><label>核对来源时区（可留空，IANA）<input value={reviewZone} onChange={e=>{setReviewZone(e.target.value);setReviewConfirmed(false);}}/></label><label className="lab-import-choice"><input type="checkbox" checked={reviewConfirmed} disabled={!reviewZone} onChange={e=>setReviewConfirmed(e.target.checked)}/>已核实本次来源时区</label></div>
@@ -651,8 +701,9 @@ export function ImportPage(){
         <button disabled={locked} onClick={()=>void revise()}>保存元数据与来源核对</button>
       </details>
       <label>本次核对原因（修改元数据或选用其他原件时必填）<textarea aria-label="本次核对原因" value={reviewReason} onChange={e=>setReviewReason(e.target.value)} rows={2} disabled={locked}/><small>{[...reviewReason].length}/1000 字符</small></label>
+      </>}
       <section aria-label="保留的原件历史"><h3>保留的原件历史</h3><p>未确认或未采用的历史原件单独保留，不替换当前原件；其他上传者的私有恢复请求不可访问。</p>
-        {files&&<><table><thead><tr><th>原件与角色</th><th>状态</th><th>长度与 SHA256</th><th>保留时间</th><th>操作</th></tr></thead><tbody>{files.items.map(f=><tr key={f.id} className={f.active?'lab-import-active':''}><td>{f.filename}<small>{labels[f.role]}</small></td><td>{receiptState[f.state]}<strong>{f.active?' · 当前采用':' · 历史记录'}</strong></td><td>{f.byte_size} 字节<code>{f.sha256}</code></td><td>{time(f.reserved_at)}</td><td>{f.state==='RECEIVED'?<><a href={importRoot+'/'+batch.id+'/files/'+f.id+'/original'}>下载原件：{f.filename}</a>{!f.active&&<button disabled={locked} onClick={()=>void revise({[f.role]:f.id})}>改用此{labels[f.role]}原件</button>}</>:<span>尚无已确认的可下载原件</span>}</td></tr>)}</tbody></table><Pager page={filePage} total={files.total} label="原件" onPage={p=>void open(batch.id,p,revisionPage)}/></>}
+        {files&&<><table><thead><tr><th>原件与角色</th><th>状态</th><th>长度与 SHA256</th><th>保留时间</th><th>操作</th></tr></thead><tbody>{files.items.map(f=><tr key={f.id} className={f.active?'lab-import-active':''}><td>{f.filename}<small>{labels[f.role]}</small></td><td>{receiptState[f.state]}<strong>{f.active?' · 当前采用':' · 历史记录'}</strong></td><td>{f.byte_size} 字节<code>{f.sha256}</code></td><td>{time(f.reserved_at)}</td><td>{f.state==='RECEIVED'?<><a href={importRoot+'/'+batch.id+'/files/'+f.id+'/original'}>下载原件：{f.filename}</a>{!batch.cancel_reason&&!f.active&&<button disabled={locked} onClick={()=>void revise({[f.role]:f.id})}>改用此{labels[f.role]}原件</button>}</>:<span>尚无已确认的可下载原件</span>}</td></tr>)}</tbody></table><Pager page={filePage} total={files.total} label="原件" onPage={p=>void open(batch.id,p,revisionPage)}/></>}
       </section>
       <section aria-label="暂存修订历史"><h3>暂存修订历史</h3>{history&&<><table><thead><tr><th>版本</th><th>核对者与时间</th><th>原因</th></tr></thead><tbody>{history.items.map(r=><tr key={r.id}><td>{r.revision}</td><td>{r.display_name}<small>{time(r.occurred_at)}</small></td><td>{r.reason}<details><summary>查看此修订的前后资料</summary><p>{r.change_kind==='ROW'?r.sheet+' 第'+r.row_number+'行':'批次资料'} · 事件 <code>{r.event_id??r.id}</code></p>{r.change_kind==='ROW'?<RowRevision before={r.before_value} after={r.after_value}/>:<><p>本次行核对：{r.row_change_count??0} 行，逐行内容分页显示。</p><h4>修订前</h4><RevisionSnapshot value={r.before_value}/><h4>修订后</h4><RevisionSnapshot value={r.after_value}/></>}</details></td></tr>)}</tbody></table>{history.total===0&&<p>暂无修订。</p>}<Pager page={revisionPage} total={history.total} label="修订" onPage={p=>void open(batch.id,filePage,p)}/></>}</section>
     </section>}
@@ -665,7 +716,7 @@ export function ImportPage(){
       <label>操作人员 ID<input value={filter.actor_id} onChange={e=>{setFilter(v=>({...v,actor_id:e.target.value}));setListPage(1);}}/></label>
       <label>来源实验室稳定 ID<input value={filter.source_lab_id} onChange={e=>{setFilter(v=>({...v,source_lab_id:e.target.value}));setListPage(1);}}/></label>
     </div><button type="submit">刷新批次历史</button></form>
-      {batches?<><table><thead><tr><th>批次</th><th>用途与格式</th><th>版本与状态</th><th>创建时间</th></tr></thead><tbody>{batches.items.map(b=><tr key={b.id}><td><a href={'/lab/imports?batch='+b.id} onClick={e=>{e.preventDefault();if(!busy)void open(b.id);}}><code>{b.id}</code></a></td><td>{purposeLabel[b.purpose]} · {b.input_format}</td><td>{b.revision} · {{NOT_REQUESTED:'尚未校验',QUEUED:'已排队',RUNNING:'正在校验',COMPLETE:'校验结束',FAILED:'校验未完成'}[b.validation_state]??b.validation_state} · {{STAGED:'尚未发布',PARTIAL:'已部分发布',COMPLETE:'已全部发布'}[b.business_state]}{b.summary?.last_job_id&&<small>上次校验：油样 {b.summary.sample_count??'未知'} / 完整检测 {b.summary.test_count??'未知'} / 错误 {b.summary.error_count??'未知'}</small>}</td><td>{time(b.created_at)}</td></tr>)}</tbody></table>{batches.total===0&&<p>没有符合条件的暂存批次。</p>}<Pager page={listPage} total={batches.total} label="批次" onPage={setListPage}/></>:<p role="status">正在读取批次历史…</p>}
+      {batches?<><table><thead><tr><th>批次</th><th>用途与格式</th><th>版本与状态</th><th>创建时间</th></tr></thead><tbody>{batches.items.map(b=><tr key={b.id}><td><a href={'/lab/imports?batch='+b.id} onClick={e=>{e.preventDefault();if(!busy)void open(b.id);}}><code>{b.id}</code></a></td><td>{purposeLabel[b.purpose]} · {b.input_format}</td><td>{b.revision} · {{NOT_REQUESTED:'尚未校验',QUEUED:'已排队',RUNNING:'正在校验',COMPLETE:'校验结束',FAILED:'校验未完成'}[b.validation_state]??b.validation_state} · {{STAGED:'尚未发布',PARTIAL:'已部分发布',COMPLETE:'已全部发布'}[b.business_state]}{b.summary?.last_job_id&&<small>上次校验：油样 {b.summary.sample_count??'未知'} / 完整检测 {b.summary.test_count??'未知'} / 错误 {b.summary.error_count??'未知'}</small>}</td><td>{time(b.created_at)}<Progress batch={b}/></td></tr>)}</tbody></table>{batches.total===0&&<p>没有符合条件的暂存批次。</p>}<Pager page={listPage} total={batches.total} label="批次" onPage={setListPage}/></>:<p role="status">正在读取批次历史…</p>}
     </section>
   </div>;
 }

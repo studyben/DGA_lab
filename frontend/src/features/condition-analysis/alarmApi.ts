@@ -18,7 +18,7 @@ export type AlarmList={items:Alarm[];total:number;unresolved_count:number;page:n
 export type AlarmDetail=Alarm&{checked_at:string;events:{action:string;occurred_at:string;actor_id:string|null;data:Alarm}[]};
 export const alarmStates:Record<string,string>={UNACKNOWLEDGED:'待确认',ACKNOWLEDGED:'已确认',RESOLVED:'已解除'};
 export const alarmStatus=(alarm:Alarm)=>alarm.superseded_by?'已并入原报警':alarmStates[alarm.state];
-export const time=(value:string)=>new Date(value).toLocaleString('zh-CN');
+export const time=(value:string)=>value.length===10 ? value+'（仅日期）' : new Date(value).toLocaleString('zh-CN');
 const errors:Record<string,string>={alarm_revision_conflict:'报警已更新，请刷新详情后核对再确认。确认说明已保留。',alarm_not_open:'报警已解除或并入其他报警，请刷新详情。',alarm_note_required:'请填写确认说明。',alarm_inputs_changed:'检测或资产信息正在变化，请稍后刷新。',health_inputs_changed:'检测或资产信息正在变化，请稍后刷新。',invalid_input:'筛选条件无效，请检查日期、分页和筛选值。',alarm_not_found:'未找到该报警。',permission_denied:'当前账号无此操作权限。',session_expired:'登录已失效，请重新登录。',csrf_rejected:'会话已更新，请刷新页面后重试。'};
 export async function alarmRequest<T>(path:string,init:RequestInit={}):Promise<T>{
   const response=await fetch('/api/condition-analysis/alarms'+path,{cache:'no-store',...init});

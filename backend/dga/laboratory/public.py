@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import StrEnum
 from typing import Callable
 from uuid import UUID, uuid4
@@ -88,7 +88,7 @@ class OilSample:
     sample_number: str
     barcode_value: str
     identity_status: SampleIdentityStatus
-    sampled_at: datetime
+    sampled_at: datetime | date
     received_at: datetime | None
     site_name: str
     equipment_serial: str
@@ -291,7 +291,7 @@ class SampleRegistry:
                 sample_number=row['sample_number'],
                 barcode_value=row['barcode_value'],
                 identity_status=SampleIdentityStatus(row['identity_status']),
-                sampled_at=row['sampled_at'],
+                sampled_at=row['sampled_at'] or row['sampled_date'],
                 received_at=row['received_at'],
                 site_name=row['site_name'],
                 equipment_serial=row['equipment_serial'],

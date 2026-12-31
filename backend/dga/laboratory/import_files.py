@@ -48,11 +48,22 @@ class OriginalReceipts:
         upload = False
         with o.engine.begin() as c:
             key, fingerprint, previous = o._intent(c, actor, idempotency_key, 'RECEIVE', payload)
-            batch = o._locked(c, batch_id)
+            batch = o._locked(c, batch_id, allow_cancelled=True)
             required = ('WORKBOOK',) if batch['input_format'] == 'XLSX' else ('SAMPLES', 'TESTS')
             if previous and previous['state']=='REJECTED':
                 fail(previous['result']['code'], previous['result']['status'])
-            if pdf and not previous:
+            # Cancellation may have fenced a pending lease while we waited for
+            # the batch lock. Never renew that lease from a pre-lock snapshot.
+            if batch['cancelled_at'] and previous and previous['state']!='COMPLETED':
+                fail('import_cancelled', 409)
+            if batch['cancelled_at'] and not previous:
+                code, status = 'import_cancelled', 409
+                op = o._complete(c, actor, key, 'RECEIVE', payload, fingerprint, None,
+                                 dict(code=code, status=status, details=None), state='REJECTED')
+                o.audit.append(c, actor, ImportAction.FILE_FAILED, entity_id=op,
+                               result='FAILURE', details=dict(code=code))
+                previous = dict(state='REJECTED')
+            elif pdf and not previous:
                 # Count outstanding reservations as well. No concurrent quota overrun
                 # or second writer can replace bytes while a COMMIT is uncertain.
                 existing = c.execute(text("""SELECT id,filename,byte_size,sha256,state
@@ -131,6 +142,8 @@ class OriginalReceipts:
         if upload:
             try:
                 o.files.put(object_key=internal, content=content, content_type=content_type)
+                if o.files.get(object_key=internal) != content:
+                    raise ObjectStorageError('import_source_integrity')
             except Exception as error:
                 with o.engine.begin() as c:
                     _, _, current = o._intent(c, actor, key, 'RECEIVE', payload)

@@ -153,7 +153,7 @@ class ValidationJobs:
                 except IdentityError:
                     authorized=False
                     actor=ActorContext(UUID(candidate['request_actor']['user_id']),'','',frozenset(),frozenset(),False)
-                batch=o._locked(c,candidate['batch_id'])
+                batch=o._locked(c,candidate['batch_id'],allow_cancelled=True)
                 job=c.execute(text('SELECT * FROM lab_import_jobs WHERE id=:id FOR UPDATE SKIP LOCKED'),
                     {'id':candidate['id']}).mappings().first()
                 if not job or (job['state']!='QUEUED' and not
@@ -205,7 +205,7 @@ class ValidationJobs:
         except IdentityError:
             authorized=False
             actor=ActorContext(UUID(candidate['request_actor']['user_id']),'','',frozenset(),frozenset(),False)
-        batch=self.o._locked(c,candidate['batch_id'])
+        batch=self.o._locked(c,candidate['batch_id'],allow_cancelled=True)
         job=c.execute(text('SELECT * FROM lab_import_jobs WHERE id=:id FOR UPDATE'),
             {'id':self.o._uuid(claim['job_id'])}).mappings().one()
         if (job['state']!='RUNNING' or str(job['claim_token'])!=claim['claim_token']
@@ -271,9 +271,15 @@ class ValidationJobs:
                 progress_total=:count,file_issues=CAST(:issues AS jsonb),validation_context=CAST(:context AS jsonb),
                 completed_at=:now,claim_token=NULL,lease_expires_at=NULL,error_code=NULL WHERE id=:id"""),
                 dict(id=job['id'],count=len(rows),issues=dumped(file_issues),context=dumped(context),now=self.o.clock()))
+            from .import_progress import progress
             c.execute(text("""UPDATE lab_import_batches SET validated_revision=:revision,validation_state='COMPLETE',
                 summary=CAST(:summary AS jsonb),updated_at=:now WHERE id=:id"""),
                 dict(id=batch['id'],revision=job['input_revision'],summary=dumped(summary),now=self.o.clock()))
+            if batch['business_state']!='STAGED':
+                counts=progress(c,[batch['id']])[str(batch['id'])]
+                incomplete=counts['pending'] or summary.get('unassigned_test_count') or summary.get('error_count') or file_issues
+                c.execute(text('UPDATE lab_import_batches SET business_state=:state WHERE id=:id'),
+                          dict(state='PARTIAL' if incomplete else 'COMPLETE',id=batch['id']))
         return dict(outcome='COMPLETE',job_id=str(job['id']),applied_revision=job['input_revision'])
 
     def process(self,worker_id,*,lease_seconds=120):

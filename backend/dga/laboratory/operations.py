@@ -125,7 +125,8 @@ class LaboratoryOperations:
             containers = [dict(r) for r in c.execute(text('SELECT id,container_number,ordinal,status,revision FROM sample_containers WHERE oil_sample_id=:id ORDER BY ordinal'),{'id':row['id']}).mappings()]
             history = [dict(r) for r in c.execute(text('SELECT id,container_id,action_code,reason,actor_id,occurred_at,before_value,after_value FROM laboratory_operation_events WHERE oil_sample_id=:id ORDER BY occurred_at,id'),{'id':row['id']}).mappings()]
             sample = OilSample(
-                **{key:row[key] for key in ('id','sample_number','barcode_value','sampled_at','received_at','site_name','equipment_serial','notes','formal_asset_id','created_at','capture_channel','purpose','physical_received','import_provenance')},
+                sampled_at=row['sampled_at'] or row['sampled_date'],
+                **{key:row[key] for key in ('id','sample_number','barcode_value','received_at','site_name','equipment_serial','notes','formal_asset_id','created_at','capture_channel','purpose','physical_received','import_provenance')},
                 identity_status=SampleIdentityStatus(row['identity_status']),asset_snapshot=_decode_snapshot(row['asset_snapshot']),
                 containers=tuple(SampleContainer(r['id'],r['container_number'],r['ordinal']) for r in containers),
             )
@@ -215,6 +216,10 @@ class LaboratoryOperations:
         params.update(start=day_window(query.start_date)[0] if query.start_date else None,
                       end=day_window(query.end_date)[1] if query.end_date else None,
                       offset=(query.page-1)*query.page_size)
+        if query.date_field == 'sampled_at':
+            params.update(start=query.start_date, end=query.end_date + timedelta(days=1) if query.end_date else None)
+        field = "COALESCE(sampled_date,(sampled_at AT TIME ZONE 'America/Chicago')::date)" if query.date_field=='sampled_at' else query.date_field
+        sort = "COALESCE(sampled_date,(sampled_at AT TIME ZONE 'America/Chicago')::date) " + query.direction + ",sampled_at" if query.sort=='sampled_at' else query.sort
         predicate = f""" FROM samples s WHERE
           strpos(lower(barcode_value),lower(:barcode))>0 AND strpos(lower(sample_number),lower(:sample_number))>0
           AND strpos(lower(site_name),lower(:site))>0
@@ -224,13 +229,13 @@ class LaboratoryOperations:
           AND (CAST(:state AS text) IS NULL OR state=:state)
           AND (CAST(:test_type AS text) IS NULL OR EXISTS (SELECT 1 FROM laboratory_tests t
             WHERE t.oil_sample_id=s.id AND t.record_status='ACTIVE' AND t.test_type=:test_type))
-          AND (CAST(:start AS timestamptz) IS NULL OR {query.date_field}>=:start)
-          AND (CAST(:end AS timestamptz) IS NULL OR {query.date_field}<:end)"""
+          AND (CAST(:start AS timestamptz) IS NULL OR {field}>=:start)
+          AND (CAST(:end AS timestamptz) IS NULL OR {field}<:end)"""
         with self._engine.connect().execution_options(isolation_level='REPEATABLE READ') as c:
             total = c.execute(text(SAMPLE_VIEW + 'SELECT count(*)' + predicate), params).scalar_one()
             rows = c.execute(text(SAMPLE_VIEW + '''SELECT id,barcode_value,sample_number,site_name,
-                equipment_serial,state,created_at,received_at,sampled_at,capture_channel,purpose,physical_received,import_provenance,
+                equipment_serial,state,created_at,received_at,sampled_at,sampled_date,capture_channel,purpose,physical_received,import_provenance,
                 ARRAY(SELECT DISTINCT test_type FROM laboratory_tests t WHERE t.oil_sample_id=s.id
                   AND t.record_status='ACTIVE' ORDER BY test_type) AS test_types''' + predicate +
-                f' ORDER BY {query.sort} {query.direction},id {query.direction} LIMIT :page_size OFFSET :offset'), params).mappings().all()
-        return dict(samples=[dict(r) for r in rows], total=total, page=query.page, page_size=query.page_size, timezone=BUSINESS_ZONE.key)
+                f' ORDER BY {sort} {query.direction},id {query.direction} LIMIT :page_size OFFSET :offset'), params).mappings().all()
+        return dict(samples=[dict(r, sampled_at=r['sampled_at'] or r['sampled_date']) for r in rows], total=total, page=query.page, page_size=query.page_size, timezone=BUSINESS_ZONE.key)

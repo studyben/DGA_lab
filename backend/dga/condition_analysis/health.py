@@ -9,6 +9,7 @@ from sqlalchemy import text
 from dga.shared.auth.public import require_permission
 from dga.assets.public import HealthAssetReader
 from dga.laboratory.public import HealthResultReader, finalized_measurement_evidence
+from .ordering import span, latest
 from .rules import HealthRules, HealthError, encode
 
 SEVERITY = {'UNASSESSED': 0, 'NORMAL': 1, 'ATTENTION': 2, 'WARNING': 3, 'CRITICAL': 4}
@@ -19,12 +20,8 @@ def latest_groups(points):
     groups = {}
     for point in points:
         key = (point.asset_id, point.test_type, point.analyte)
-        group = groups.get(key)
-        if not group or point.sampled_at > group[0].sampled_at:
-            groups[key] = [point]
-        elif point.sampled_at == group[0].sampled_at:
-            group.append(point)
-    return groups
+        groups.setdefault(key, []).append(point)
+    return {key: latest(group) for key, group in groups.items()}
 
 
 def aggregate(sources):
@@ -63,7 +60,7 @@ class DeviceHealth:
     def _source(self,actor,asset_id,now):
         tree=self._assets.health_assets(actor,asset_id,now)
         ids=tuple(a.id for a in tree if a.asset_type=='TRANSFORMER')
-        points=tuple(p for p in self._laboratory.finalized_measurements_for_assets(actor,ids) if p.sampled_at<=now)
+        points=tuple(p for p in self._laboratory.finalized_measurements_for_assets(actor,ids) if span(p)[1] <= now)
         with self._engine.connect() as c:
             policies=tuple(dict(r) for r in c.execute(text("""SELECT * FROM health_rule_versions
                 WHERE state='ACTIVE' AND effective_from<=:now AND (effective_to IS NULL OR :now<effective_to)

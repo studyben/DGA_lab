@@ -27,7 +27,7 @@ function TestHistory({ assetId }: { assetId: string }) {
     {error ? <p role="alert">{error}<button onClick={retry}>重试检测记录</button></p> : !data ? <p role="status">正在加载检测记录…</p> : <>
       <div className="dashboard-table-scroll"><table aria-label="油样检测历史"><thead><tr><th>条码</th><th>采样时间</th><th>采样设备序列号</th><th>检测类型</th><th>检测数量</th><th>检测状态</th></tr></thead><tbody>{data.samples.map(sample => <tr key={sample.id}>
         <td>{can('laboratory.read') ? <a href={`/lab/workbench?barcode=${encodeURIComponent(sample.barcode_value)}`}>{sample.barcode_value}</a> : sample.barcode_value}</td>
-        <td>{new Date(sample.sampled_at).toLocaleString('zh-CN')}</td><td>{sample.equipment_serial}</td><td>{sample.test_types.map(type => testNames[type] ?? type).join('、') || '尚无检测'}</td><td>{sample.test_count}</td><td>{sample.testing_status === 'FINALIZED' ? '已定稿' : '检测中'}</td>
+        <td>{sample.sampled_at.length===10 ? sample.sampled_at+'（仅日期）' : new Date(sample.sampled_at).toLocaleString('zh-CN')}</td><td>{sample.equipment_serial}</td><td>{sample.test_types.map(type => testNames[type] ?? type).join('、') || '尚无检测'}</td><td>{sample.test_count}</td><td>{sample.testing_status === 'FINALIZED' ? '已定稿' : '检测中'}</td>
       </tr>)}</tbody></table></div>
       {data.total === 0 && <p role="status">暂无符合条件的油样记录。</p>}
       <div className="table-paging"><span>共 {data.total} 条 · 第 {filters.page} 页</span><button disabled={filters.page <= 1} onClick={() => setFilters({ ...filters, page: filters.page - 1 })}>上一页检测记录</button><button disabled={filters.page * 20 >= data.total} onClick={() => setFilters({ ...filters, page: filters.page + 1 })}>下一页检测记录</button></div>

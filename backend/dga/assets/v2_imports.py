@@ -66,6 +66,7 @@ class V2Imports:
                 object_key=f'asset-imports/{batch_id}/source.xlsx'
                 # No deletion after uncertain COMMIT: retained evidence wins over cleanup.
                 self.files.put(object_key=object_key,content=content,content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                self._content(dict(object_key=object_key,byte_size=len(content),sha256=sha))
                 c.execute(text("""INSERT INTO asset_import_batches
                     (id,filename,sha256,object_key,byte_size,state,source_rows,issues,summary,created_by,created_at,format_version,mode)
                     VALUES (:id,:name,:sha,:object,:size,:state,CAST(:rows AS jsonb),CAST(:issues AS jsonb),CAST(:summary AS jsonb),:actor,:at,2,:mode)"""),
@@ -132,6 +133,7 @@ class V2Imports:
                 batch=c.execute(text('SELECT * FROM asset_import_batches WHERE id=:id FOR UPDATE'),{'id':batch_id}).mappings().first()
                 if not batch or batch['format_version']!=2: fail('import_not_found',404)
                 self.supported(batch)
+                if batch['state']=='CANCELLED': fail('import_cancelled',409)
                 if batch['state']=='PUBLISHED': fail('import_already_published',409)
                 if batch['validation_revision']!=expected_revision: fail('import_stale_validation',409)
                 working=json.loads(dumped(batch['working_rows'] if batch['working_rows'] is not None else batch['source_rows']))

@@ -14,6 +14,13 @@ from .v2_import_workbook import MAX_BYTES as SITE_MAX_BYTES
 from .lifecycle import fail
 
 
+class CancelInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_revision: StrictInt = Field(ge=0)
+    reason: str = Field(min_length=1,max_length=1000)
+    idempotency_key: str = Field(min_length=36,max_length=36)
+
+
 class PublishInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     validation_revision: StrictInt = Field(ge=1)
@@ -97,6 +104,10 @@ def import_router(imports: AssetImports, actor_dependency, mutation_actor):
     @router.get('/{batch_id}')
     def preview(batch_id: UUID, page: int = Query(default=1,ge=1,le=100000), duplicate_page: int = Query(default=1,ge=1,le=100000), actor=Depends(actor_dependency)):
         return read_call(imports.get,actor,batch_id,page=page,duplicate_page=duplicate_page)
+
+    @router.post('/{batch_id}/cancel')
+    def cancel(batch_id: UUID, body: CancelInput, actor=Depends(mutation_actor)):
+        return read_call(imports.cancel, actor, batch_id, **body.model_dump())
 
     @router.post('/{batch_id}/publish')
     def publish(batch_id: UUID, body: PublishInput, actor=Depends(mutation_actor)):

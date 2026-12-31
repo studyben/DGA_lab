@@ -26,10 +26,10 @@ def asset_test_history(engine, asset_id: UUID, query: AssetHistoryQuery) -> dict
               'offset': (query.page - 1) * query.page_size}
     with engine.connect().execution_options(isolation_level='REPEATABLE READ') as connection:
         total = connection.execute(text('SELECT count(*) ' + predicate), params).scalar_one()
-        rows = connection.execute(text('''SELECT s.id,s.barcode_value,s.sampled_at,
+        rows = connection.execute(text('''SELECT s.id,s.barcode_value,s.sampled_at,s.sampled_date,
             s.equipment_serial,s.formal_asset_id,s.testing_status,
             (SELECT count(*) FROM laboratory_tests t WHERE t.oil_sample_id=s.id AND t.record_status='ACTIVE') AS test_count,
             ARRAY(SELECT DISTINCT t.test_type FROM laboratory_tests t
                   WHERE t.oil_sample_id=s.id AND t.record_status='ACTIVE' ORDER BY t.test_type) AS test_types
-            ''' + predicate + ' ORDER BY s.sampled_at DESC,s.id LIMIT :page_size OFFSET :offset'), params).mappings().all()
-    return {'samples': [dict(row) for row in rows], 'total': total}
+            ''' + predicate + ' ORDER BY COALESCE(s.sampled_date,(s.sampled_at AT TIME ZONE \'America/Chicago\')::date) DESC,s.sampled_at DESC,s.id LIMIT :page_size OFFSET :offset'), params).mappings().all()
+    return {'samples': [dict(row, sampled_at=row['sampled_at'] or row['sampled_date']) for row in rows], 'total': total}

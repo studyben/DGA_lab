@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from dga.shared.auth.public import AuditTrail, IdentityService, require_permission
 from .errors import LaboratoryError
+from .import_progress import progress
 from .import_contracts import CreateImport
 
 
@@ -24,6 +25,7 @@ def fail(code, status=422, **details):
 
 
 class ImportAction(StrEnum):
+    CANCEL = 'LAB_IMPORT_CANCELLED'
     CREATE = 'LAB_IMPORT_CREATED'
     FILE_RESERVED = 'LAB_IMPORT_FILE_RESERVED'
     FILE_RECEIVED = 'LAB_IMPORT_FILE_RECEIVED'
@@ -33,6 +35,7 @@ class ImportAction(StrEnum):
     QUEUED = 'LAB_IMPORT_VALIDATION_QUEUED'
     COMPLETED = 'LAB_IMPORT_VALIDATION_COMPLETED'
     FAILED = 'LAB_IMPORT_VALIDATION_FAILED'
+    ISSUES_EXPORTED = 'LAB_IMPORT_ISSUES_EXPORTED'
     PUBLISHED = 'LAB_IMPORT_PUBLISHED'
 
 
@@ -224,14 +227,14 @@ class LaboratoryImports:
             files, manifest_state = self._manifest(c, row)
             from .import_jobs import ValidationJobs
             validation = ValidationJobs(self).status(c,row)
-            return json.loads(dumped(dict(row, manifest_state=manifest_state, active_files=files, source_labs=[dict(x) for x in bindings], **validation)))
+            return json.loads(dumped(dict(row, progress=progress(c, [row['id']])[str(row['id'])], manifest_state=manifest_state, active_files=files, source_labs=[dict(x) for x in bindings], **validation)))
 
     def list_batches(self, actor, *, page=1, q='', state=None, purpose=None,
                      created_from=None, created_to=None, actor_id=None, source_lab_id=None, **filters):
         from datetime import date, timedelta
         if (filters or type(page) is not int or not 1 <= page <= 100000
                 or not isinstance(q, str) or len(q) > 200
-                or state not in (None, 'NOT_REQUESTED', 'QUEUED', 'RUNNING', 'COMPLETE', 'FAILED')
+                or state not in (None, 'NOT_REQUESTED', 'QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'CANCELLED')
                 or purpose not in (None, 'HISTORICAL', 'DAILY')):
             fail('invalid_import_input')
         try:
@@ -274,7 +277,11 @@ class LaboratoryImports:
                 SELECT (SELECT count(*) FROM matching) AS total,
                        (SELECT jsonb_agg(to_jsonb(p)) FROM (SELECT * FROM matching
                         ORDER BY created_at DESC,id LIMIT 20 OFFSET :offset) p) AS items"""), params).mappings().one()
-            return dict(items=rows['items'] or [], total=rows['total'], page=page, page_size=20)
+            items = rows['items'] or []
+            counts = progress(c, [self._uuid(b['id']) for b in items])
+            for item in items:
+                item['progress'] = counts[item['id']]
+            return dict(items=items, total=rows['total'], page=page, page_size=20)
 
     def operation(self, actor, key):
         try:
@@ -300,11 +307,54 @@ class LaboratoryImports:
         except (ValueError, TypeError, AttributeError):
             fail('invalid_import_input')
 
-    def _locked(self, c, batch_id):
+    def cancel(self,actor,batch_id,*,expected_revision,reason,idempotency_key):
+        batch_id=self._uuid(batch_id)
+        if (not isinstance(reason,str) or not 1<=len(reason.strip())<=1000 or chr(0) in reason
+                or type(expected_revision) is not int or expected_revision<0):
+            fail('invalid_import_input')
+        payload=dict(batch_id=str(batch_id),expected_revision=expected_revision,reason=reason)
+        rejection=None
+        with self.engine.begin() as c:
+            key,fingerprint,old=self._intent(c,actor,idempotency_key,'CANCEL',payload)
+            if old:
+                if old['state']=='REJECTED':
+                    fail(old['result']['code'],old['result']['status'])
+                return old['result']
+            batch=self._locked(c,batch_id,allow_cancelled=True)
+            if batch['cancelled_at']:
+                rejection='import_cancelled'
+            elif batch['revision']!=expected_revision:
+                rejection='import_stale_revision'
+            elif batch['business_state']=='COMPLETE':
+                rejection='import_already_published'
+            if rejection:
+                result=dict(code=rejection,status=409)
+                self._complete(c,actor,key,'CANCEL',payload,fingerprint,batch_id,result,state='REJECTED')
+                self.audit.append(c,actor,ImportAction.CANCEL,entity_id=batch_id,result='FAILURE',details=result)
+            else:
+                params=dict(id=batch_id,reason=reason.strip(),now=self.clock(),actor=actor.user_id)
+                c.execute(text("""UPDATE lab_import_batches SET cancelled_at=:now,cancelled_by=:actor,
+                    cancel_reason=:reason,revision=revision+1,updated_at=:now,updated_by=:actor,
+                    validation_state='CANCELLED' WHERE id=:id"""),params)
+                c.execute(text("""UPDATE lab_import_jobs SET state='SUPERSEDED',claim_token=NULL,
+                    lease_expires_at=NULL,completed_at=:now WHERE batch_id=:id AND state IN ('QUEUED','RUNNING')"""),params)
+                c.execute(text("""UPDATE lab_import_operations SET state='REJECTED',lease_token=NULL,
+                    lease_expires_at=NULL,error_code='import_cancelled',updated_at=:now,
+                    result=jsonb_build_object('code','import_cancelled','status',409)
+                    WHERE batch_id=:id AND action='RECEIVE' AND state IN ('PENDING','RETRYABLE')"""),params)
+                result=dict(outcome='CANCELLED',batch_id=str(batch_id),reason=params['reason'],applied_revision=expected_revision+1)
+                self._complete(c,actor,key,'CANCEL',payload,fingerprint,batch_id,result)
+                self.audit.append(c,actor,ImportAction.CANCEL,entity_id=batch_id,details=result)
+        if rejection:
+            fail(rejection,409)
+        return result
+
+    def _locked(self, c, batch_id, *, allow_cancelled=False):
         row = c.execute(text('SELECT * FROM lab_import_batches WHERE id=:id FOR UPDATE'),
                         {'id': self._uuid(batch_id)}).mappings().first()
         if row is None:
             fail('import_not_found', 404)
+        if row['cancelled_at'] and not allow_cancelled: fail('import_cancelled',409)
         return row
 
     @staticmethod
@@ -510,9 +560,39 @@ class LaboratoryImports:
         from .import_jobs import ValidationJobs
         return ValidationJobs(self).process(worker_id,lease_seconds=lease_seconds)
 
-    def samples(self,actor,batch_id,*,page=1,severity=None):
+    def review_methods(self, actor, batch_id):
+        with self.engine.begin() as c:
+            actor = self._authorize(c,actor)
+            catalog = self.configuration.import_catalog(actor,connection=c)
+            self._locked(c,batch_id,allow_cancelled=True)
+            active = {t['code'] for t in catalog['types'] if t['is_active']}
+            return [{key:m[key] for key in ('id','test_type','display_name','version_label','fields')}
+                    for m in catalog['methods'] if m['test_type'] in active and m['is_active']
+                    and m['configuration'] and m['fields'] and all(f['unit_code'] for f in m['fields'])]
+
+    def export_issues(self, actor, batch_id, *, expected_revision):
         from .import_preview import ImportPreview
-        return ImportPreview(self).samples(actor,batch_id,page=page,severity=severity)
+        with self.engine.begin() as c:
+            reader = ImportPreview(self)
+            batch,state,result = reader.context(c,actor,batch_id)
+            if type(expected_revision) is not int or batch['revision']!=expected_revision:
+                fail('import_stale_revision',409)
+            if not state['validation_current'] or not result:
+                fail('import_not_ready',409)
+            items = list(result['file_issues'])
+            rows = c.execute(text('''SELECT raw_values,overrides,issues FROM lab_import_rows
+                WHERE batch_id=:batch AND parsed_values->>'_validation_job_id'=:job
+                ORDER BY sheet,row_number,id'''),dict(batch=batch['id'],job=str(result['id']))).mappings()
+            for row in rows:
+                for item in row['issues']:
+                    items.append(reader.describe(item,row['raw_values'],row['overrides']))
+            meta = dict(batch_id=str(batch['id']),revision=expected_revision,job_id=str(result['id']),total=len(items))
+            self.audit.append(c,actor,ImportAction.ISSUES_EXPORTED,entity_id=batch['id'],details=meta)
+            return dict(**meta,items=items)
+
+    def samples(self,actor,batch_id,*,page=1,severity=None,disposition=None):
+        from .import_preview import ImportPreview
+        return ImportPreview(self).samples(actor,batch_id,page=page,severity=severity,disposition=disposition)
 
     def sample(self,actor,batch_id,row_id,*,test_page=1):
         from .import_preview import ImportPreview

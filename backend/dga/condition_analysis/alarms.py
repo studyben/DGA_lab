@@ -10,6 +10,7 @@ from dga.laboratory.public import HealthResultReader, finalized_measurement_evid
 from dga.shared.auth.public import require_permission, AuditTrail
 from .rules import encode, HealthError, validate_revision
 from .alarm_inputs import stable_observation, assessments, worst
+from .ordering import span
 from .alarm_state import can_recover, sampled, observation, inherit_baseline, recovery_valid
 from .alarm_query import AlarmQuery, filtered
 
@@ -80,7 +81,7 @@ class AlarmCenter:
                 valid_measurements = {encode(finalized_measurement_evidence(p)) for p in points}
                 groups={}
                 for point in points:
-                    groups.setdefault((str(point.asset_id),point.test_type,point.analyte,point.sampled_at),set()).add(encode(finalized_measurement_evidence(point)))
+                    groups.setdefault((str(point.asset_id),point.test_type,point.analyte),[]).append((*span(point),encode(finalized_measurement_evidence(point))))
                 for alarm in rows:
                     sources = observed.get((alarm['asset_id'],alarm['test_type'],alarm['analyte']),[])
                     alarm['trigger_currently_finalized']=encode(alarm['trigger']['measurement']) in valid_measurements
