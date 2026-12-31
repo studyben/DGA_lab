@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react';
 import {OriginalReports} from './OriginalReports';
 import {readImport,importRoot} from './importApi';
 type Source={verification?:string;history_reason?:string;source_values?:{source_site_name?:string};source_lab_name?:string;source_kind?:string;external_sample_id?:string;source_note?:string|null;purpose?:string};
-export type Evidence={provenance:Source;publications:{batch_id:string;published_at:string;source_evidence:{files:{id:string;filename:string;sha256:string;role:string}[]}}[]};
+export type Evidence={changes?:{changed_at:string;decision:{reason:string;action:string}}[];provenance:Source;publications:{batch_id:string;published_at:string;source_evidence:{files:{id:string;filename:string;sha256:string;role:string}[]}}[]};
 export function ImportedSourcePanel({barcode,physical,purpose}:{barcode:string;physical:boolean;purpose:string}){
   const [value,setValue]=useState<Evidence|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{let active=true;const controller=new AbortController();setValue(null);setError('');
@@ -16,8 +16,9 @@ export function ImportedSourcePanel({barcode,physical,purpose}:{barcode:string;p
     {value&&<><p>{value.provenance.source_lab_name??'未提供'} · {value.provenance.source_kind==='THIRD_PARTY'?'第三方实验室':'内部实验室'} · 外部油样号 {value.provenance.external_sample_id}</p>
       {value.provenance.verification==='PHYSICAL_IDENTITY_ONLY'&&<p>历史归属未核实 · 来源现场 {value.provenance.source_values?.source_site_name||'未提供'} · {value.provenance.history_reason}</p>}
       <p>来源备注：{value.provenance.source_note||'未提供'}</p>
+      {value.changes?.map((c,i)=><p key={i}>{c.decision.action==='LINK'?'关联来源':'检测更正或复测'} · {c.changed_at} · {c.decision.reason}</p>)}
       <OriginalReports key={barcode} barcode={barcode} files={files}/>
       <ul>{files.filter(f=>f.role!=='PDF').map(f=><li key={f.id}><a href={importRoot+'/published/'+encodeURIComponent(barcode)+'/files/'+f.id}>下载来源原件 {f.filename}</a></li>)}</ul></>}
-    <p className="lab-help-text">来源基础信息和原检测证据保留原貌；可新增本地复测并选择采用结果。当前不提供来源更正，也不自动生成系统 PDF。</p>
+    <p className="lab-help-text">来源基础信息和原检测证据保留原貌；可新增本地复测并选择采用结果。源数据更正请在批量导入中核对，已定稿须先撤回。</p>
   </section>;
 }

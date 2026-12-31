@@ -641,7 +641,7 @@ export function ImportPage(){
       {intent.action==='RECEIVE'&&(!batch||intent.payload.role==='PDF')&&<label>重新选择同一原件<input type="file" accept={intent.payload.role==='PDF'?'.pdf':intent.payload.role==='WORKBOOK'?'.xlsx':'.csv'} onChange={e=>setSelected(old=>({...old,[intent.payload.role]:e.target.files?.[0]}))}/></label>}
     </section>}
     {operation?.state==='COMPLETED'&&operation.action!=='PUBLISH'&&<p className="lab-import-operation">已确认操作：{operation.result?.outcome} · 当次生效版本 {operation.result?.applied_revision}；当前批次版本见下方。</p>}
-    {operation?.state==='COMPLETED'&&operation.action==='PUBLISH'&&<section className="panel" aria-label="正式导入结果"><h2>正式导入结果</h2><p>{operation.result?.target==='FINALIZE'?'已整体定稿；分析使用已采用结果。':'已导入为未定稿。'}</p><ul>{operation.result?.items?.map(item=><li key={item.row_id}><a href={'/lab/workbench?barcode='+encodeURIComponent(item.barcode)}>{item.barcode}</a> · {{IMPORTED:'已导入',FINALIZED:'已定稿',SKIPPED:'已存在，跳过'}[item.outcome]??item.outcome}</li>)}</ul></section>}
+    {operation?.state==='COMPLETED'&&operation.action==='PUBLISH'&&<section className="panel" aria-label="正式导入结果"><h2>正式导入结果</h2><p>{operation.result?.target==='FINALIZE'?'已整体定稿；分析使用已采用结果。':'已导入为未定稿。'}</p><ul>{operation.result?.items?.map(item=><li key={item.row_id}><a href={'/lab/workbench?barcode='+encodeURIComponent(item.barcode)}>{item.barcode}</a> · {{UPDATED:'已更新',IMPORTED:'已导入',FINALIZED:'已定稿',SKIPPED:'已存在，跳过'}[item.outcome]??item.outcome}</li>)}</ul></section>}
     {!batch&&<section className="panel" aria-label="创建暂存批次"><h2>创建暂存批次</h2>
       <form onSubmit={e=>void create(e)}>
         <fieldset disabled={locked}><legend>批次元数据</legend><div className="lab-import-grid">

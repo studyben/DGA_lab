@@ -130,7 +130,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
         evidence = result.get('source_evidence')
         if evidence is not None:
             line('结果来源', '第三方实验室' if result['result_origin'] == 'EXTERNAL_LAB' else '本实验室导入')
-            for label, key in (('外部检测号', 'external_test_id'), ('来源方法', 'source_method'),
+            for label, key in (('来源实验室','source_lab_name'), ('来源油样','external_sample_id'), ('外部检测号', 'external_test_id'), ('来源方法', 'source_method'),
                                ('来源方法版本', 'source_method_version'), ('来源仪器', 'source_instrument'),
                                ('原分析员', 'source_analyst'), ('来源质量资料', 'source_qa'),
                                ('检测来源备注', 'source_note')):

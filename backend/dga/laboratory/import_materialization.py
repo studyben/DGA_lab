@@ -55,22 +55,46 @@ def materialize(owner,bench,c,actor,batch,item,now):
     c.execute(text('''INSERT INTO laboratory_import_sample_sources
         (source_lab_id,external_sample_id,oil_sample_id,content_digest,created_at) VALUES(:source,:external,:sample,:digest,:now)'''),
         dict(source=p['source_lab_id'],external=p['external_sample_id'],sample=sample_id,digest=item['content_digest'],now=now))
+    write_tests(bench,c,actor,batch,item,now,sample_id)
+    return dict(id=sample_id,barcode_value=number,testing_status='OPEN',identity_status='ASSOCIATED',
+        package_snapshot=None,capture_channel='BULK')
+
+
+def write_tests(bench,c,actor,batch,item,now,sample_id):
+    p=item['row']['parsed_values']
     for test in item['tests']:
         tp=test['parsed_values'];cmd=submission(test);test_id=uuid4()
         method=bench._method(c,cmd.method_version_id,cmd.test_type)
         bench._validate_submission(cmd,imported=True);bench._validate_configured_precision(cmd,method)
-        bench._insert_header(c,test_id,sample_id,actor,cmd,now)
+        previous=item.get('mapped',{}).get(tp['external_test_id'])
+        if previous:
+            test_id=previous['test_id']
+            table=bench._result_table(TestType(previous['test_type']))
+            c.execute(text(f'DELETE FROM {table} WHERE test_id=:id'),dict(id=test_id))
+            c.execute(text("""UPDATE laboratory_tests SET method_version_id=:method,measured_at=:instant,
+                measured_date=:day,instrument_name=:instrument,notes=:notes,updated_by=:actor,updated_at=:now
+                WHERE id=:id AND oil_sample_id=:sample"""),
+                dict(method=cmd.method_version_id,instant=tp['temporal']['measured_at']['utc_instant'],
+                    day=None if isinstance(cmd.measured_at,datetime) else cmd.measured_at,
+                    instrument=cmd.instrument_name,notes=cmd.notes,actor=actor.user_id,now=now,id=test_id,sample=sample_id))
+        else:
+            bench._insert_header(c,test_id,sample_id,actor,cmd,now)
         bench._replace_result(c,test_id,cmd)
         quality=dict(calibration=dict(status='NOT_LINKED'),instrument=None,
             qa_results=[dict(q,status='NOT_RUN') for q in method.qa_checks],
             warnings=test['publication_warnings'],source_qa=tp['source_evidence'].get('source_qa'))
         evidence=dict(tp['source_evidence'],measurement_time=tp['temporal']['measured_at'],source_note=tp.get('source_note'),external_test_id=tp['external_test_id'],
-            source_lab_id=tp['source_lab_id'],source_kind=item['source']['source_kind'],row_id=test['id'],file_id=test['file_id'])
+            source_lab_id=tp['source_lab_id'],source_lab_name=item['source']['display_name'],external_sample_id=p['external_sample_id'],source_unit=next(iter(tp['measurements'].values()))['unit'],source_kind=item['source']['source_kind'],row_id=test['id'],file_id=test['file_id'])
         c.execute(text('''UPDATE laboratory_tests SET analyst_user_id=NULL,source_evidence=CAST(:source AS jsonb),
             quality_snapshot=CAST(:quality AS jsonb),selected_for_report=:selected WHERE id=:id'''),
             dict(id=test_id,source=dumped(evidence),quality=dumped(quality),
                 selected=tp['report_selection'] in ('SINGLE_CANDIDATE','EXPLICIT_SELECTED')))
-        c.execute(text('''INSERT INTO laboratory_import_test_sources(source_lab_id,external_sample_id,external_test_id,test_id)
-            VALUES(:source,:sample,:external,:id)'''),dict(source=p['source_lab_id'],sample=p['external_sample_id'],external=tp['external_test_id'],id=test_id))
-    return dict(id=sample_id,barcode_value=number,testing_status='OPEN',identity_status='ASSOCIATED',
-        package_snapshot=None,capture_channel='BULK')
+        from .import_content import canonical_content
+        key=canonical_content(batch['purpose'],item['row'],[test])
+        if previous:
+            c.execute(text("UPDATE laboratory_import_test_sources SET content_key=:key WHERE test_id=:id"),
+                dict(key=key,id=test_id))
+        else:
+            c.execute(text("""INSERT INTO laboratory_import_test_sources(source_lab_id,external_sample_id,external_test_id,test_id,content_key)
+                VALUES(:source,:sample,:external,:id,:key)"""),dict(source=p['source_lab_id'],sample=p['external_sample_id'],
+                external=tp['external_test_id'],id=test_id,key=key))

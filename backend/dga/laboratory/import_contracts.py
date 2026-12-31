@@ -132,6 +132,8 @@ class ValidationInput(ImportInput):
 
 
 class PublicationPreviewInput(ImportInput):
+    change_reason: str = Field(default='', max_length=1000)
+    link_barcode: str = Field(default='', max_length=100)
     history_reason: str = Field(default='', max_length=1000)
     expected_revision: int = Field(strict=True, ge=0)
     sample_row_ids: tuple[UUID, ...] = Field(min_length=1, max_length=500)
@@ -139,6 +141,10 @@ class PublicationPreviewInput(ImportInput):
 
     @model_validator(mode='after')
     def distinct(self):
+        if self.link_barcode and len(self.sample_row_ids)!=1:
+            raise ValueError('one_link_target_required')
+        if any('\x00' in x for x in (self.history_reason,self.link_barcode,self.change_reason)):
+            raise ValueError('invalid_text')
         if len(set(self.sample_row_ids)) != len(self.sample_row_ids):
             raise ValueError('duplicate_sample_selection')
         return self

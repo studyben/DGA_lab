@@ -300,7 +300,7 @@ class FinalizationFacts:
             item['attachments'] = [self._json_value(dict(a)) for a in attachments]
             if sample['capture_channel'] == 'BULK':
                 item['source_evidence'] = row['source_evidence']
-                item['result_origin'] = 'EXTERNAL_LAB' if row['source_evidence'] is not None and sample['import_provenance']['source_kind']=='THIRD_PARTY' else 'LOCAL_LAB'
+                item['result_origin'] = 'EXTERNAL_LAB' if row['source_evidence'] is not None and row['source_evidence'].get('source_kind',sample['import_provenance']['source_kind'])=='THIRD_PARTY' else 'LOCAL_LAB'
             active.append(item)
         adopted = sorted((r for r in active if r['selected_for_report']),
                          key=lambda r: (r['test_type'], r['created_at'], r['test_id']))

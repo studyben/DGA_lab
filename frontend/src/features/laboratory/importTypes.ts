@@ -67,7 +67,7 @@ export type IssuesPage=Page<StagedIssue>&{severity_counts:IssueCounts;stale:bool
 export type ValidationResult=MutationResult&{job:ValidationJob};
 
 export type PublicationTarget='OPEN'|'FINALIZE';
-export type PublicationInput={history_reason?:string;expected_revision:number;sample_row_ids:string[];target:PublicationTarget};
+export type PublicationInput={change_reason?:string;link_barcode?:string;history_reason?:string;expected_revision:number;sample_row_ids:string[];target:PublicationTarget};
 export type PublicationCommand=PublicationInput&{preview_digest:string;acknowledged_warning_ids:string[]};
 export type PublicationItem={row_id:string;sample_id:string;barcode:string;outcome:string};
 export type PublicationResult={batch_id:string;target:PublicationTarget;items:PublicationItem[]};
@@ -75,6 +75,7 @@ export type PublicationReview={revision:number;sample_row_ids:string[];target:Pu
   can_publish:boolean;counts:{selected_samples:number;new_samples:number;skipped:number};warning_ids:string[];
   warnings:{id:string;code:string;message:string}[];
   items:{row_id:string;external_sample_id:string;outcome:string;test_count:number;errors:string[];barcode:string|null;
+    incoming?:Record<string,unknown>[];
     current_tests?:{id:string;test_type:string;measured_at:string;selected_for_report:boolean;
       method:{display_name:string;version_label:string;fields:{code:string;unit_code:string|null}[]};
       result:Record<string,{value:string|null;qualifier:string}>}[]}[]};
