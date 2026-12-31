@@ -46,10 +46,13 @@ class Publication:
             actor=self.o.identity.authorize_current(c,actor,'laboratory.finalize')
         return actor
 
-    def originals(self,actor,batch_id):
+    def originals(self,actor,batch_id,*,for_publish=False):
         with self.o.engine.begin() as c:
             self.o._authorize(c,actor)
-            batch=self.o._locked(c,batch_id)
+            batch=self.o._locked(c,batch_id,allow_cancelled=for_publish)
+            if batch['cancelled_at']:
+                # Return to the intent transaction so this refusal is recoverable.
+                return None
             snapshot=ValidationJobs(self.o).snapshot(c,batch)
         if not fits_limits([f for f in snapshot['files'] if f['role']=='PDF']):
             fail('pdf_batch_limit',413)
@@ -209,7 +212,7 @@ class Publication:
             if old:
                 if old['state']=='REJECTED': fail(old['result']['code'],old['result']['status'])
                 return old['result']
-        originals=self.originals(actor,batch_id)
+        originals=self.originals(actor,batch_id,for_publish=True)
         rejected=None;result=None
         with o.engine.begin() as c:
             actor=self.authorize(c,actor,command.target)
@@ -219,6 +222,8 @@ class Publication:
                 return old['result']
             try:
                 with c.begin_nested():
+                    if originals is None:
+                        fail('import_cancelled',409)
                     actor,batch,items,review=self.plan(c,actor,batch_id,command,originals)
                     if review['preview_digest']!=command.preview_digest: fail('import_preview_changed',409)
                     if not review['can_publish']: fail('import_publication_blocked',409)

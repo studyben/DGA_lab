@@ -104,3 +104,24 @@ def test_stale_cancel_is_a_durable_rejection_not_an_unrecoverable_request(databa
         assert imports.operation(actor,key)['state']=='REJECTED'
     assert not imports.get(actor,batch['id'])['cancel_reason']
     engine.dispose()
+
+
+@pytest.mark.parametrize('action', ['PUBLISH', 'RECEIVE'])
+def test_stale_tab_after_cancel_can_recover_definitive_rejection(database_url,action):
+    (engine,_,actor,imports,_,batch,*_),rows=prepared(database_url)
+    review=preview(imports,actor,batch,rows)
+    imports.cancel(actor,batch['id'],expected_revision=review['revision'],
+                   reason='Superseded',idempotency_key=str(uuid4()))
+    key=str(uuid4())
+    for _ in range(2):
+        with pytest.raises(LaboratoryError,match='import_cancelled'):
+            if action=='PUBLISH':
+                publish(imports,actor,batch,review,key)
+            else:
+                imports.receive_file(actor,batch['id'],role='TESTS',filename='late.csv',
+                    content_type='text/csv',content=b'late',idempotency_key=key)
+        op=imports.operation(actor,key)
+        assert op['state']=='REJECTED' and op['result']['code']=='import_cancelled'
+    assert imports.list_files(actor,batch['id'])['total']==2
+    assert imports.get(actor,batch['id'])['progress']['created']==0
+    engine.dispose()
