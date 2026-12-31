@@ -313,27 +313,41 @@ class LaboratoryImports:
                 or type(expected_revision) is not int or expected_revision<0):
             fail('invalid_import_input')
         payload=dict(batch_id=str(batch_id),expected_revision=expected_revision,reason=reason)
+        rejection=None
         with self.engine.begin() as c:
             key,fingerprint,old=self._intent(c,actor,idempotency_key,'CANCEL',payload)
             if old:
+                if old['state']=='REJECTED':
+                    fail(old['result']['code'],old['result']['status'])
                 return old['result']
-            batch=self._locked(c,batch_id)
-            if batch['revision']!=expected_revision: fail('import_stale_revision',409)
-            if batch['business_state']=='COMPLETE': fail('import_already_published',409)
-            params=dict(id=batch_id,reason=reason.strip(),now=self.clock(),actor=actor.user_id)
-            c.execute(text("""UPDATE lab_import_batches SET cancelled_at=:now,cancelled_by=:actor,
-                cancel_reason=:reason,revision=revision+1,updated_at=:now,updated_by=:actor,
-                validation_state='CANCELLED' WHERE id=:id"""),params)
-            c.execute(text("""UPDATE lab_import_jobs SET state='SUPERSEDED',claim_token=NULL,
-                lease_expires_at=NULL,completed_at=:now WHERE batch_id=:id AND state IN ('QUEUED','RUNNING')"""),params)
-            c.execute(text("""UPDATE lab_import_operations SET state='REJECTED',lease_token=NULL,
-                lease_expires_at=NULL,error_code='import_cancelled',updated_at=:now,
-                result=jsonb_build_object('code','import_cancelled','status',409)
-                WHERE batch_id=:id AND action='RECEIVE' AND state IN ('PENDING','RETRYABLE')"""),params)
-            result=dict(outcome='CANCELLED',batch_id=str(batch_id),reason=params['reason'],applied_revision=expected_revision+1)
-            self._complete(c,actor,key,'CANCEL',payload,fingerprint,batch_id,result)
-            self.audit.append(c,actor,ImportAction.CANCEL,entity_id=batch_id,details=result)
-            return result
+            batch=self._locked(c,batch_id,allow_cancelled=True)
+            if batch['cancelled_at']:
+                rejection='import_cancelled'
+            elif batch['revision']!=expected_revision:
+                rejection='import_stale_revision'
+            elif batch['business_state']=='COMPLETE':
+                rejection='import_already_published'
+            if rejection:
+                result=dict(code=rejection,status=409)
+                self._complete(c,actor,key,'CANCEL',payload,fingerprint,batch_id,result,state='REJECTED')
+                self.audit.append(c,actor,ImportAction.CANCEL,entity_id=batch_id,result='FAILURE',details=result)
+            else:
+                params=dict(id=batch_id,reason=reason.strip(),now=self.clock(),actor=actor.user_id)
+                c.execute(text("""UPDATE lab_import_batches SET cancelled_at=:now,cancelled_by=:actor,
+                    cancel_reason=:reason,revision=revision+1,updated_at=:now,updated_by=:actor,
+                    validation_state='CANCELLED' WHERE id=:id"""),params)
+                c.execute(text("""UPDATE lab_import_jobs SET state='SUPERSEDED',claim_token=NULL,
+                    lease_expires_at=NULL,completed_at=:now WHERE batch_id=:id AND state IN ('QUEUED','RUNNING')"""),params)
+                c.execute(text("""UPDATE lab_import_operations SET state='REJECTED',lease_token=NULL,
+                    lease_expires_at=NULL,error_code='import_cancelled',updated_at=:now,
+                    result=jsonb_build_object('code','import_cancelled','status',409)
+                    WHERE batch_id=:id AND action='RECEIVE' AND state IN ('PENDING','RETRYABLE')"""),params)
+                result=dict(outcome='CANCELLED',batch_id=str(batch_id),reason=params['reason'],applied_revision=expected_revision+1)
+                self._complete(c,actor,key,'CANCEL',payload,fingerprint,batch_id,result)
+                self.audit.append(c,actor,ImportAction.CANCEL,entity_id=batch_id,details=result)
+        if rejection:
+            fail(rejection,409)
+        return result
 
     def _locked(self, c, batch_id, *, allow_cancelled=False):
         row = c.execute(text('SELECT * FROM lab_import_batches WHERE id=:id FOR UPDATE'),

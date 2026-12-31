@@ -10,6 +10,8 @@ export function ImportPublication({batch,selected,locked,onClear,onPublish}:{bat
   const [busy,setBusy]=useState(false),[error,setError]=useState('');const revision=useRef(0);
   const [historyReason,setHistoryReason]=useState('');
   const [changeReason,setChangeReason]=useState(''),[barcode,setBarcode]=useState('');
+  const selection=JSON.stringify([batch.id,batch.revision,selected]);
+  useEffect(()=>{setHistoryReason('');setChangeReason('');setBarcode('');},[selection]);
   const decisions={history_reason:historyReason,change_reason:changeReason,link_barcode:barcode.trim()};
   const signature=JSON.stringify([batch.id,batch.revision,batch.updated_at,batch.current_job?.id,batch.validation_current,selected,target,decisions]);
   useEffect(()=>{revision.current++;setReview(null);setAck([]);setConfirm(false);setError('');setBusy(false);},[signature]);
@@ -40,7 +42,11 @@ export function ImportPublication({batch,selected,locked,onClear,onPublish}:{bat
     {review&&<div><p>本次选择 {review.counts.selected_samples} 个；新增 {review.counts.new_samples} 个；相同资料跳过 {review.counts.skipped} 个。</p>
       <table aria-label="正式发布预览"><thead><tr><th>来源油样号</th><th>全部检测</th><th>预计动作</th><th>阻断原因</th></tr></thead><tbody>{review.items.map(item=><tr key={item.row_id}><td>{item.external_sample_id}</td><td>{item.test_count}</td><td>{outcomes[item.outcome]??item.outcome}{item.barcode&&<a href={'/lab/workbench?barcode='+encodeURIComponent(item.barcode)} target="_blank" rel="noreferrer">{item.barcode}</a>}
         {!!item.incoming?.length&&<details><summary>比较本次与正式数据</summary><div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,overflowWrap:'anywhere'}}>
-          <section><strong>正式记录</strong>{item.current_tests?.map(t=><p key={t.id}>{t.test_type} · {t.measured_at} · {t.method.display_name} {t.method.version_label} · {JSON.stringify(t.result)}</p>)}</section>
+          <section><strong>正式记录</strong>{item.current_tests?.map(t=><p key={t.id}>{t.test_type} · {t.measured_at} · {t.method.display_name} {t.method.version_label} · {t.selected_for_report?'已采用':'未采用'}
+            {Object.entries(t.result).map(([name,reading])=>{
+              const field=t.method.fields.find(f=>f.code.toLowerCase()===name)??t.method.fields[0];
+              return <span key={name}><br/>{field?.code} {reading.qualifier} {reading.value??''} {field?.unit_code}</span>;
+            })}</p>)}</section>
           <section><strong>本次来源</strong>{item.incoming.map((t,i)=><p key={i}>{Object.entries(t).filter(([,v])=>v!=null&&v!=='').map(([k,v])=><span key={k}>{k} · {String(v)}<br/></span>)}</p>)}</section>
         </div></details>}
         {!!item.current_tests?.length&&<details><summary>核对正式记录（{item.current_tests.length} 条）</summary>

@@ -91,7 +91,7 @@ class AssetImports:
             if (version,row.get('mode','ASSETS')) not in ((1,'ASSETS'),(2,'ASSETS'),(2,'SITES')):
                 fail('unsupported_import_format',503)
             if version == 1:
-                return {k:v for k,v in row.items() if k not in ('source_rows','object_key','format_version','mode','working_rows','catalog_digest')}
+                return {k:v for k,v in row.items() if k not in ('source_rows','object_key','format_version','mode','working_rows','catalog_digest','cancelled_at','cancelled_by','cancel_reason')}
         if version != 2:
             fail('unsupported_import_format',503)
         return self._v2.get(actor,batch_id,page,duplicate_page)

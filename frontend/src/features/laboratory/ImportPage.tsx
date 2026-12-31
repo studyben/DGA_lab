@@ -423,7 +423,7 @@ export function ImportPage(){
       setMessage(op.action==='CANCEL'?'已停止剩余导入，保留已成功的油样和全部原件。':op.action==='PUBLISH'?'正式导入已确认完成，请在结果中打开油样。':op.action==='VALIDATE'?'校验请求已确认排队。当次操作结果保持 QUEUED；当前任务进度见下方。':op.action==='RECEIVE'?'原件已确认保存。收件结果与当前批次版本分别显示。':'请求已确认保存。');
       if(op.result?.batch_id)await open(op.result.batch_id);
       if(flight.current===owner)await refreshList();
-    }else if(op.state==='REJECTED')setError('原请求已明确拒绝：'+(['RECEIVE','PUBLISH'].includes(op.action)?new ImportError(op.result?.code??'',op.result?.status??422).message:op.result?.code??'请核对资料')+'。保留原输入；可加载最新批次后准备新的核对。');
+    }else if(op.state==='REJECTED')setError('原请求已明确拒绝：'+(['RECEIVE','PUBLISH','CANCEL'].includes(op.action)?new ImportError(op.result?.code??'',op.result?.status??422).message:op.result?.code??'请核对资料')+'。保留原输入；可加载最新批次后准备新的核对。');
     else setMessage('原操作尚未确认完成。请保留请求；上传恢复须重新选择完全相同的原件。');
   },[actor,open,refreshList,remember]);
   const recover=useCallback(async(value:ImportIntent,restoreInputs=false)=>owned(async owner=>{

@@ -33,7 +33,10 @@ def decode_time(raw, *, cell_type='TEXT', row_zone=None, batch_zone=None,
     if _DATE.fullmatch(raw):
         try:
             day=date.fromisoformat(raw)
-        except ValueError:
+            if not result['issue_codes']:
+                from dga.shared.business_time import bounds
+                bounds(day, zone_name)
+        except (ValueError, OverflowError):
             result['issue_codes']=['timestamp_invalid']
         else:
             result.update(precision='DATE', business_date=day.isoformat())

@@ -4,7 +4,7 @@ const root='/api/laboratory/imports';
 const sampleColumns='source_lab_key,source_lab_name,external_sample_id,source_site_name,source_whole_unit_serial,source_transformer_serial,formal_asset_id,system_asset_number,sampled_at,sampled_timezone,sampling_context,physical_received,received_at,received_timezone,container_count,report_filenames,notes,source_note'.split(',');
 const testColumns='source_lab_key,external_sample_id,external_test_id,test_type,measured_at,measured_timezone,source_method,source_method_version,method_version_id,report_selected,source_instrument,source_analyst,source_qa,h2_value,h2_qualifier,h2_unit,ch4_value,ch4_qualifier,ch4_unit,c2h2_value,c2h2_qualifier,c2h2_unit,c2h4_value,c2h4_qualifier,c2h4_unit,c2h6_value,c2h6_qualifier,c2h6_unit,co_value,co_qualifier,co_unit,co2_value,co2_qualifier,co2_unit,result_value,result_qualifier,result_unit,notes,source_note'.split(',');
 const csv=(columns:string[],rows:Record<string,string>[])=>Buffer.from([columns,...rows.map(r=>columns.map(k=>r[k]??''))].map(row=>row.map(v=>'"'+v.replaceAll('"','""')+'"').join(',')).join('\r\n'));
-async function fixture(page:Page,baseURL:string|undefined,withReport=false,repair=false){
+async function fixture(page:Page,baseURL:string|undefined,withReport=false,repair=false,dates=false){
   const login=await page.request.post('/api/auth/login',{headers:{Origin:new URL(baseURL!).origin},data:{username:'browser-admin',password:'Browser changed passphrase 84!'}});
   expect(login.ok()).toBeTruthy();const session=await login.json();
   const headers={Origin:new URL(baseURL!).origin,'X-CSRF-Token':session.csrf_token};
@@ -17,6 +17,11 @@ async function fixture(page:Page,baseURL:string|undefined,withReport=false,repai
   expect(created.status()).toBe(201);const batch=(await created.json()).batch;
   const rows=Array.from({length:21},(_,i)=>({source_lab_key:'LAB_A',report_filenames:withReport&&i<2?'["shared.pdf"]':'',external_sample_id:'S'+String(i+1).padStart(3,'0'),sampled_at:'2025-06-01T12:00:00Z',sampling_context:'SITE',formal_asset_id:'40000000-0000-0000-0000-000000000002',physical_received:'FALSE',container_count:'0',source_note:'Historical external original'}));
   const tests=rows.map(s=>({source_lab_key:'LAB_A',external_sample_id:s.external_sample_id,external_test_id:'T1',test_type:'MOISTURE',measured_at:'2025-06-02T12:00:00Z',method_version_id:mid,result_value:'1.23',result_qualifier:'EQ',result_unit:'TEST-UNIT'}));
+  if(dates){
+    rows[0].sampled_at='1901-01-01';
+    rows[0].source_note='证'.repeat(2000);
+    tests[0].measured_at='1901-01-02';
+  }
   if(repair){
     rows[0].formal_asset_id='';
     tests[0].method_version_id='';
@@ -245,4 +250,39 @@ test('原批次续办，选择正式设备和多行方法，补传后重验', as
   await panel.getByText('核对正式记录',{exact:false}).click();
   await expect(panel).toContainText('MOISTURE EQ 1.230000 TEST-UNIT');
   await expect(panel).toContainText('将已有未定稿油样整体定稿');
+});
+
+test('历史归属未核实的日期资料可定稿，重登后取消剩余项保留已发布油样',async({page,baseURL})=>{
+  test.setTimeout(90000);
+  const batch=await fixture(page,baseURL,false,false,true);
+  const url='/lab/imports?batch='+batch.id;
+  await page.goto(url);
+  await page.getByRole('checkbox',{name:'选择完整油样 S001',exact:true}).check();
+  const panel=page.getByRole('region',{name:'发布完整油样'});
+  await panel.getByLabel('发布后状态').selectOption('FINALIZE');
+  const preview=panel.getByRole('button',{name:'预览发布结果',exact:true});
+  await preview.click();
+  await expect(panel).toContainText('请核实物理变压器');
+  await panel.getByLabel(/历史归属未核实的核对原因/).fill('已核对实物铭牌，缺少旧现场安装记录');
+  await preview.click();
+  const confirm=panel.getByRole('button',{name:'确认发布所选油样'});
+  await expect(panel.getByRole('checkbox').first()).toBeVisible();
+  for(const checkbox of await panel.getByRole('checkbox').all())await checkbox.check();
+  await confirm.click();
+  const result=page.getByRole('region',{name:'正式导入结果'});
+  const barcode=await result.getByRole('link').first().textContent();
+  expect(barcode).toContain('DGA-');
+  await page.context().clearCookies();
+  const login=await page.request.post('/api/auth/login',{headers:{Origin:new URL(baseURL!).origin},data:{username:'browser-admin',password:'Browser changed passphrase 84!'}});
+  expect(login.ok()).toBeTruthy();
+  await page.goto(url);
+  await page.getByText('取消剩余导入',{exact:true}).click();
+  await page.getByLabel('取消原因').fill('仅验收首份');
+  await page.getByRole('button',{name:'确认取消剩余导入'}).click();
+  await expect(page.getByText(/已取消剩余导入 · 仅验收首份/)).toBeVisible();
+  await page.goto('/lab/reports?barcode='+barcode);
+  await expect(page.getByText(/T1 · TESTS.csv · 第 2 行/)).toBeVisible();
+  await page.getByRole('button',{name:'生成系统汇总报告'}).click();
+  await page.getByRole('button',{name:'预览系统汇总'}).click({timeout:30000});
+  await expect(page.getByLabel('系统汇总 PDF 第 1 页')).toBeVisible();
 });

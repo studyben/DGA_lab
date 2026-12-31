@@ -133,7 +133,7 @@ class V2Imports:
                 batch=c.execute(text('SELECT * FROM asset_import_batches WHERE id=:id FOR UPDATE'),{'id':batch_id}).mappings().first()
                 if not batch or batch['format_version']!=2: fail('import_not_found',404)
                 self.supported(batch)
-                if batch['cancelled_at']: fail('import_cancelled',409)
+                if batch['state']=='CANCELLED': fail('import_cancelled',409)
                 if batch['state']=='PUBLISHED': fail('import_already_published',409)
                 if batch['validation_revision']!=expected_revision: fail('import_stale_validation',409)
                 working=json.loads(dumped(batch['working_rows'] if batch['working_rows'] is not None else batch['source_rows']))

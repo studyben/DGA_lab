@@ -155,6 +155,13 @@ class _Native(BaseModel):
 
     @model_validator(mode='after')
     def inventory(self):
+        # An exact legacy observation must never be reinterpreted as a calendar day.
+        sample_precision = 'INSTANT' if isinstance(self.sample.sampled_at, datetime) else 'DATE'
+        measured = {'INSTANT' if isinstance(r.measured_at, datetime) else 'DATE' for r in self.active_tests}
+        if self.read_metadata.sampled_at_precision not in (None, sample_precision):
+            raise ValueError('inconsistent sampling precision')
+        if self.read_metadata.measured_at_precision and measured != {self.read_metadata.measured_at_precision}:
+            raise ValueError('inconsistent measurement precision')
         ids = [r.test_id for r in self.active_tests]
         adopted = set(self.adopted_test_ids)
         selected = [r for r in self.active_tests if r.selected_for_report]

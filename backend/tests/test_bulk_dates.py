@@ -66,3 +66,9 @@ def test_publish_date_only_with_explicit_history_review(database_url,day):
     if decision:
         assert not point.sampling_context['site_id'] and not point.sampling_context['equipment_path']
     engine.dispose()
+
+
+def test_date_outside_representable_window_is_a_row_error():
+    from dga.laboratory.import_time import decode_time
+    for day in ('0001-01-01','9999-12-31'):
+        assert decode_time(day)['issue_codes']==['timestamp_invalid']

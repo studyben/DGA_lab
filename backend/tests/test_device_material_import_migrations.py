@@ -19,7 +19,7 @@ from tests.test_sample_reception import CUSTOMER_ID, SITE_ID, WHOLE_UNIT_ID, TRA
 from tests.test_site_import import Files, document as site_document, new_site
 
 
-@pytest.mark.parametrize('database_url', ['0013_asset_import', '0030_merge_export_identity', '0031_site_import'], indirect=True)
+@pytest.mark.parametrize('database_url', ['0013_asset_import', '0030_merge_export_identity', '0031_site_import', '0037_import_pdf'], indirect=True)
 def test_real_historical_upgrade_preserves_v1_states_asset_sample_and_source(database_url):
     engine = create_engine(database_url)
     user = seed_legacy_user(database_url, 'upgrade-admin', 'Upgrade administrator', INITIAL_PASSWORD, ['system_admin'])

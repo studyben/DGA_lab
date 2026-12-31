@@ -93,3 +93,14 @@ def test_cancel_racing_publication_uses_the_same_batch_lock(database_url):
             future.result()
     assert imports.get(actor,batch['id'])['progress']['created']==0
     engine.dispose()
+
+
+def test_stale_cancel_is_a_durable_rejection_not_an_unrecoverable_request(database_url):
+    (engine,_,actor,imports,_,batch,*_),_=prepared(database_url)
+    key=str(uuid4())
+    for _ in range(2):
+        with pytest.raises(LaboratoryError,match='import_stale_revision'):
+            imports.cancel(actor,batch['id'],expected_revision=1,reason='Stale tab',idempotency_key=key)
+        assert imports.operation(actor,key)['state']=='REJECTED'
+    assert not imports.get(actor,batch['id'])['cancel_reason']
+    engine.dispose()
