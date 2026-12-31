@@ -107,7 +107,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
         if not any(f['role'] == 'PDF' for f in source.get('files', [])):
             line('原始报告', '未提供')
         context = snapshot['read_metadata']['sampling_context_verification']
-        line('采样归属核验', '已核实' if context == 'VERIFIED' else '待核实')
+        line('采样归属核验', '已核实' if context == 'VERIFIED' else '历史归属未核实')
         line('物理资产 ID', sample['formal_asset_id'])
     section('采样时资产快照' if source else '收样时资产快照')
     line('客户名称', asset.get('customer_name'))

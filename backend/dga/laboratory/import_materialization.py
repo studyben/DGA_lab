@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from .imports import dumped
 from .public import _snapshot
+from .import_time import observed
 from .workbench import (TestSubmission,TestType,QualifiedMeasurement,ResultQualifier,
     DgaResultInput,MoistureResultInput,BreakdownVoltageResultInput,FinalizationReportPolicy)
 
@@ -18,7 +19,7 @@ def submission(row):
     kind=TestType(p['test_type'])
     result=(DgaResultInput(**{k.lower():v for k,v in values.items()}) if kind==TestType.DGA else
             (MoistureResultInput if kind==TestType.MOISTURE else BreakdownVoltageResultInput)(next(iter(values.values()))))
-    return TestSubmission(kind,UUID(p['method_version_id']),datetime.fromisoformat(p['temporal']['measured_at']['utc_instant']),
+    return TestSubmission(kind,UUID(p['method_version_id']),observed(p['temporal']['measured_at']),
         p['source_evidence'].get('source_instrument'),p.get('notes'),result)
 
 
@@ -31,15 +32,21 @@ def materialize(owner,bench,c,actor,batch,item,now):
         external_sample_id=p['external_sample_id'],source_lab_name=item['source']['display_name'],
         source_kind=item['source']['source_kind'],purpose=batch['purpose'],source_note=p.get('source_note'),
         source_values=row['reviewed_values'],file_id=row['file_id'],files=item['files'])
-    snapshot=asdict(_snapshot(item['context']))
-    c.execute(text("""INSERT INTO oil_samples(id,sample_number,barcode_value,identity_status,sampled_at,received_at,
+    sampling=p['temporal']['sampled_at']
+    asset=p['asset']
+    provenance.update(sampling_time=sampling,verification='VERIFIED' if item['context'] else 'PHYSICAL_IDENTITY_ONLY',
+        history_reason=item['history_reason'])
+    snapshot=asdict(_snapshot(item['context'])) if item['context'] else dict(
+        formal_asset_id=asset['id'],customer_id=None,customer_name='',site_id=None,
+        site_name='历史归属未核实',site_location=None,location_kind='UNVERIFIED',equipment_path=[])
+    c.execute(text("""INSERT INTO oil_samples(id,sample_number,barcode_value,identity_status,sampled_at,sampled_date,received_at,
       site_name,equipment_serial,notes,formal_asset_id,asset_snapshot,created_by,created_at,
       capture_channel,purpose,physical_received,import_provenance)
-      VALUES(:id,:number,:number,'ASSOCIATED',:sampled,:received,:site,:serial,:notes,:asset,CAST(:snapshot AS jsonb),
+      VALUES(:id,:number,:number,'ASSOCIATED',:sampled,:day,:received,:site,:serial,:notes,:asset,CAST(:snapshot AS jsonb),
         :actor,:now,'BULK',:purpose,:physical,CAST(:provenance AS jsonb))"""),
-      dict(id=sample_id,number=number,sampled=datetime.fromisoformat(p['temporal']['sampled_at']['utc_instant']),
-        received=datetime.fromisoformat(received) if received else None,site=item['context'].site_name,
-        serial=item['context'].asset.serial_number,notes=p.get('notes'),asset=item['context'].asset.id,
+      dict(id=sample_id,number=number,sampled=sampling['utc_instant'],day=sampling['business_date'] if sampling['precision']=='DATE' else None,
+        received=datetime.fromisoformat(received) if received else None,site=snapshot['site_name'],
+        serial=asset['serial_number'],notes=p.get('notes'),asset=UUID(asset['id']),
         snapshot=dumped(snapshot),actor=actor.user_id,now=now,purpose=batch['purpose'],
         physical=p['physical_received'],provenance=dumped(provenance)))
     for ordinal in range(1,p['container_count']+1):
@@ -51,13 +58,13 @@ def materialize(owner,bench,c,actor,batch,item,now):
     for test in item['tests']:
         tp=test['parsed_values'];cmd=submission(test);test_id=uuid4()
         method=bench._method(c,cmd.method_version_id,cmd.test_type)
-        bench._validate_submission(cmd);bench._validate_configured_precision(cmd,method)
+        bench._validate_submission(cmd,imported=True);bench._validate_configured_precision(cmd,method)
         bench._insert_header(c,test_id,sample_id,actor,cmd,now)
         bench._replace_result(c,test_id,cmd)
         quality=dict(calibration=dict(status='NOT_LINKED'),instrument=None,
             qa_results=[dict(q,status='NOT_RUN') for q in method.qa_checks],
             warnings=test['publication_warnings'],source_qa=tp['source_evidence'].get('source_qa'))
-        evidence=dict(tp['source_evidence'],source_note=tp.get('source_note'),external_test_id=tp['external_test_id'],
+        evidence=dict(tp['source_evidence'],measurement_time=tp['temporal']['measured_at'],source_note=tp.get('source_note'),external_test_id=tp['external_test_id'],
             source_lab_id=tp['source_lab_id'],source_kind=item['source']['source_kind'],row_id=test['id'],file_id=test['file_id'])
         c.execute(text('''UPDATE laboratory_tests SET analyst_user_id=NULL,source_evidence=CAST(:source AS jsonb),
             quality_snapshot=CAST(:quality AS jsonb),selected_for_report=:selected WHERE id=:id'''),

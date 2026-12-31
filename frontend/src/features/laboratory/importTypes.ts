@@ -67,7 +67,7 @@ export type IssuesPage=Page<StagedIssue>&{severity_counts:IssueCounts;stale:bool
 export type ValidationResult=MutationResult&{job:ValidationJob};
 
 export type PublicationTarget='OPEN'|'FINALIZE';
-export type PublicationInput={expected_revision:number;sample_row_ids:string[];target:PublicationTarget};
+export type PublicationInput={history_reason?:string;expected_revision:number;sample_row_ids:string[];target:PublicationTarget};
 export type PublicationCommand=PublicationInput&{preview_digest:string;acknowledged_warning_ids:string[]};
 export type PublicationItem={row_id:string;sample_id:string;barcode:string;outcome:string};
 export type PublicationResult={batch_id:string;target:PublicationTarget;items:PublicationItem[]};

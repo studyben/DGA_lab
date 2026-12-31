@@ -33,3 +33,36 @@ def test_overlapping_business_day_keeps_numeric_facts_without_order(database_url
     assert trend['statistics']['delta']['reason'] == 'uncertain_order'
     assert trend['statistics']['regression_slope']['reason'] == 'date_precision'
     engine.dispose()
+
+
+@pytest.mark.parametrize("day", ["2025-06-01","1901-06-01"])
+def test_publish_date_only_with_explicit_history_review(database_url,day):
+    engine, _, actor, imports, _, batch, sample, test, _ = setup(database_url)
+    sample.update(sampled_at=day,sampling_context='SITE')
+    receive(imports,actor,batch,[sample],[test])
+    queued(imports,actor,batch)
+    imports.process_next('date-review')
+    rows=imports.samples(actor,batch['id'])['items']
+    review=preview(imports,actor,batch,rows,'FINALIZE')
+    decision={}
+    if day.startswith('19'):
+        assert 'history_confirmation_required' in review['items'][0]['errors']
+        decision=dict(history_reason='Confirmed physical nameplate only')
+        review=imports.publication_preview(actor,batch['id'],expected_revision=review['revision'],
+            sample_row_ids=review['sample_row_ids'],target='FINALIZE',**decision)
+    assert review['can_publish'], review['items']
+    from uuid import uuid4
+    result=imports.publish(actor,batch['id'],idempotency_key=str(uuid4()),expected_revision=review['revision'],
+        sample_row_ids=review['sample_row_ids'],target='FINALIZE',preview_digest=review['preview_digest'],
+        acknowledged_warning_ids=review['warning_ids'],**decision)
+    bench=make_workbench(engine,RecordingObjectStore())
+    loaded=bench.load(actor,result['items'][0]['barcode'])
+    assert loaded.sample.sampled_at == date.fromisoformat(day)
+    assert loaded.tests[0].measured_at == date(2026,1,16)
+    point,=LaboratoryTrendSource(engine).finalized_measurements(actor,TRANSFORMER_ID)
+    assert point.sampled_at==loaded.sample.sampled_at and point.measured_at_precision=='DATE'
+    assert point.sampling_time['utc_instant'] is None
+    assert point.sampling_context_verification==('PHYSICAL_IDENTITY_ONLY' if decision else 'VERIFIED')
+    if decision:
+        assert not point.sampling_context['site_id'] and not point.sampling_context['equipment_path']
+    engine.dispose()

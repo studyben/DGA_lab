@@ -132,6 +132,7 @@ class ValidationInput(ImportInput):
 
 
 class PublicationPreviewInput(ImportInput):
+    history_reason: str = Field(default='', max_length=1000)
     expected_revision: int = Field(strict=True, ge=0)
     sample_row_ids: tuple[UUID, ...] = Field(min_length=1, max_length=500)
     target: Literal['OPEN', 'FINALIZE']

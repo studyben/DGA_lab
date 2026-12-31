@@ -86,7 +86,7 @@ def temporal(row,field,snapshot,*,required=True):
         batch_zone=snapshot.get('source_timezone'),batch_zone_confirmed=snapshot.get('source_timezone_confirmed',False),
         required=required)
     if parsed['precision']=='DATE':
-        issue(row,'date_only_pending',field,severity='INFO',message='仅有日期，暂不能正式写入。请保留原日期，取得真实时刻后补充。')
+        issue(row,'date_only_pending',field,severity='INFO',message='仅日期，保留来源业务日，不补造时刻。')
     if (parsed['precision']=='INSTANT' and field in row['overrides']
             and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',str(row['raw_values'].get(field) or ''))
             and parsed['local_time'].endswith('T00:00:00')):
@@ -250,16 +250,17 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
                 if isinstance(asset,Exception): raise asset
                 p['asset']=dict(id=str(asset.id),system_asset_number=asset.system_asset_number,
                     serial_number=asset.serial_number,model=asset.model,historical_context=dict(status='UNVERIFIED'))
-                if sampled['precision']=='INSTANT':
+                if sampled['precision'] in ('INSTANT','DATE') and not sampled['issue_codes']:
                     from datetime import datetime
                     try:
-                        historical=assets.resolve_sampling_context(actor,asset.id,sampled_at=datetime.fromisoformat(sampled['utc_instant']))
+                        from .import_time import sampling_context
+                        historical=sampling_context(assets,actor,asset.id,sampled)
                         if historical.location_kind!=context:
                             issue(row,'sampling_context_mismatch','sampling_context')
                         p['asset']['historical_context']=dict(status='VERIFIED',location_kind=historical.location_kind,site_name=historical.site_name,
                             customer_name=historical.customer_name,site_id=str(historical.site_id) if historical.site_id else None)
-                    except AssetQueryError: issue(row,'historical_context_unverified','sampled_at',severity='WARNING')
-                else: issue(row,'historical_context_unverified','sampled_at',severity='WARNING')
+                    except AssetQueryError: issue(row,'historical_context_unverified','sampled_at',severity='WARNING',message='历史归属未核实。请确认物理变压器并填写原因。')
+                else: issue(row,'historical_context_unverified','sampled_at',severity='WARNING',message='历史归属未核实。请确认物理变压器并填写原因。')
             except IdentityError: issue(row,'asset_lookup_not_authorized','formal_asset_id')
             except AssetQueryError as error:
                 code={'asset_identity_conflict':'asset_identity_conflict','transformer_required':'asset_not_transformer',
@@ -358,10 +359,7 @@ def validate_tables(tables,snapshot,catalog,assets,actor,*,progress=None):
         sample['parsed_values'].update(related_test_count=len(related),related_error_count=child_errors,related_info_count=child_info,
             related_warning_count=child_warnings,checked=not child_errors and not any(x['severity']=='ERROR' for x in sample['issues']))
         p=sample['parsed_values']
-        context=(p['asset'] or {}).get('historical_context',{})
-        p['ready_for_review'] = (p['checked'] and context.get('status')=='VERIFIED'
-            and context.get('location_kind')==p['sampling_context']
-            and all(t['parsed_values']['temporal']['measured_at']['precision']=='INSTANT' for t in related))
+        p['ready_for_review'] = p['checked'] and bool(p['asset'])
         if p['ready_for_review']:
             p['review_digest']=canonical_content(snapshot['purpose'],sample,related)
     for row in tests: row['parsed_values']['checked']=not any(x['severity']=='ERROR' for x in row['issues'])

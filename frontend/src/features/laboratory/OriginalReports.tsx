@@ -38,6 +38,7 @@ export function ReportSources({barcode,trace}:{barcode:string;trace:SummaryTrace
     {trace&&<>
       <p>采样设备 {can('assets.read')?<a href={'/assets/equipment/'+encodeURIComponent(trace.asset_id)}>{trace.serial}</a>:trace.serial}
         {' · '}{can('laboratory.write')?<a href={'/lab/workbench?barcode='+encodeURIComponent(barcode)}>油样 {barcode}</a>:'油样 '+barcode} · {location(trace.sample)}</p>
+      {source.provenance.verification==='PHYSICAL_IDENTITY_ONLY'&&<p>历史归属未核实 · 来源现场 {source.provenance.source_values?.source_site_name||'未提供'}</p>}
       <p className="report-meta">油样来源备注 · {source.provenance.source_note||'未提供'}</p>
       <h4>采用检测与来源</h4>
       <ul>{trace.adopted.map(test=><li key={test.test_id}>

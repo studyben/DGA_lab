@@ -209,14 +209,14 @@ function RowEditor({draft,disabled,onChange,onSave,onClose}:{draft:RowDraft;disa
   return <section className="lab-import-editor" aria-label="本行核对"><h3 id="lab-import-row-editor-heading" tabIndex={-1}>{draft.sheet?'核对 '+draft.sheet+' 第'+draft.row_number+'行':'恢复的原请求行'}</h3>
     <p>行 ID：<code>{draft.row_id}</code>本请求基于版本 {draft.expected_revision}。仅明确改动的字段会保存；原始值和原件保持保留，保存后须显式重新校验。</p>
     {!draft.sheet&&<p>这里保留原请求中提交的字段与原因；未知结果不会用最新资料重建。需要其他字段时，可在明确拒绝并准备新请求后重新打开完整行。</p>}
-    {draft.sheet&&<p className="lab-help-text">时间请填原件中的完整时刻，如 YYYY-MM-DDTHH:mm:ss 加明确偏移。无偏移须核实来源时区。仅日期暂不能发布，请勿补造午夜。</p>}
+    {draft.sheet&&<p className="lab-help-text">时间请填原件中的完整时刻，如 YYYY-MM-DDTHH:mm:ss 加明确偏移。无偏移须核实来源时区。只有日期时填写 YYYY-MM-DD，请勿补造午夜。</p>}
     {draft.sheet==='油样信息'&&<fieldset disabled={disabled}>
       {draft.sampledInstant&&!draft.touched.some(k=>['sampled_at','sampled_timezone'].includes(k))
         ?<OfficialAssetSelector key={draft.row_id} sampledAt={draft.sampledInstant} onSelect={({asset})=>{
           const fields={formal_asset_id:asset.id,system_asset_number:asset.system_asset_number};
           onChange({...draft,values:{...draft.values,...fields},touched:[...new Set([...draft.touched,...Object.keys(fields)])]});
         }}/>
-        :<p>请先保存完整采样时刻并重新校验，再按当时的安装关系搜索变压器。</p>}
+        :<p>仅日期请填写下方正式资产编号或资产 ID。提供完整时刻后可按当时的安装关系搜索。</p>}
       {draft.touched.includes('formal_asset_id')&&<p role="status">已选资产编号 {draft.values.system_asset_number}，请填写原因并保存本行核对。</p>}
     </fieldset>}
     {draft.sheet==='检测结果'&&<p className="lab-help-text">同类复测只选一条采用结果，将该行 report_selected 设为 TRUE，其余设为 FALSE。可在关联检测区批量选择方法版本。</p>}

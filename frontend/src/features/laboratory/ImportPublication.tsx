@@ -2,18 +2,19 @@ import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '../../Auth';
 import {previewPublication} from './importApi';
 import type {Batch,PublicationCommand,PublicationReview,PublicationTarget} from './importTypes';
-const blockers:Record<string,string>={date_midnight_placeholder:'原件只有日期，不能用午夜补时刻',unresolved_related_test:'请核对未关联检测中的油样号和检测号',complete_timestamp_required:'需要明确的采样与检测时刻',verified_context_required:'尚未确认采样时资产上下文',sampling_context_mismatch:'采样位置与资产历史不一致',report_file_not_provided:'请补传已声明的原始 PDF 并重新校验',method_pdf_required:'所选方法必须附原始 PDF',published_pdf_conflict:'无法替换已发布油样的原始 PDF',report_filename_invalid:'请核对原始 PDF 文件名',source_record_conflict:'同一来源编号的业务内容不同，不会覆盖原记录',published_row_identity_conflict:'此行已发布，不可改换来源身份',report_selection_required:'同类型多次检测须选择一项结果',report_selection_conflict:'同类型仅可采用一项结果'};
+const blockers:Record<string,string>={history_confirmation_required:'历史归属未核实。请核实物理变压器，填写原因后重新预览。',date_midnight_placeholder:'原件只有日期，不能用午夜补时刻',unresolved_related_test:'请核对未关联检测中的油样号和检测号',complete_timestamp_required:'需要明确的采样与检测时刻',verified_context_required:'尚未确认采样时资产上下文',sampling_context_mismatch:'采样位置与资产历史不一致',report_file_not_provided:'请补传已声明的原始 PDF 并重新校验',method_pdf_required:'所选方法必须附原始 PDF',published_pdf_conflict:'无法替换已发布油样的原始 PDF',report_filename_invalid:'请核对原始 PDF 文件名',source_record_conflict:'同一来源编号的业务内容不同，不会覆盖原记录',published_row_identity_conflict:'此行已发布，不可改换来源身份',report_selection_required:'同类型多次检测须选择一项结果',report_selection_conflict:'同类型仅可采用一项结果'};
 const outcomes:Record<string,string>={NEW:'新增正式油样',SKIP:'已有相同资料，跳过',FINALIZE_EXISTING:'将已有未定稿油样整体定稿'};
 export function ImportPublication({batch,selected,locked,onClear,onPublish}:{batch:Batch;selected:string[];locked:boolean;onClear:()=>void;onPublish:(value:PublicationCommand)=>void}){
   const {session,can}=useAuth();const [target,setTarget]=useState<PublicationTarget>('OPEN');
   const [review,setReview]=useState<PublicationReview|null>(null),[ack,setAck]=useState<string[]>([]),[confirm,setConfirm]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');const revision=useRef(0);
-  const signature=JSON.stringify([batch.id,batch.revision,batch.updated_at,batch.current_job?.id,batch.validation_current,selected,target]);
+  const [historyReason,setHistoryReason]=useState('');
+  const signature=JSON.stringify([batch.id,batch.revision,batch.updated_at,batch.current_job?.id,batch.validation_current,selected,target,historyReason]);
   useEffect(()=>{revision.current++;setReview(null);setAck([]);setConfirm(false);setError('');setBusy(false);},[signature]);
   useEffect(()=>()=>{revision.current++;},[]);
   async function preview(){
     const request=++revision.current;setBusy(true);setError('');setReview(null);setAck([]);setConfirm(false);
-    try{const value=await previewPublication(batch.id,{expected_revision:batch.revision,sample_row_ids:selected,target},session?.csrf_token??'');if(revision.current===request)setReview(value);}
+    try{const value=await previewPublication(batch.id,{expected_revision:batch.revision,sample_row_ids:selected,target,history_reason:historyReason},session?.csrf_token??'');if(revision.current===request)setReview(value);}
     catch(e){if(revision.current===request)setError(e instanceof Error?e.message:'无法预览发布结果。');}
     finally{if(revision.current===request)setBusy(false);}
   }
@@ -21,6 +22,8 @@ export function ImportPublication({batch,selected,locked,onClear,onPublish}:{bat
   return <section aria-label="发布完整油样" className="lab-import-publication"><h3>发布完整油样</h3>
     <p>已选择 {selected.length} 个完整油样。跨页保留选择，每个油样的全部检测一起发布；未选择的资料继续保留在暂存区。</p>
     <p className="lab-help-text">历史资料计入总创建数量，不计入今日创建与今日检测；日常资料按实际创建的 Chicago 日期统计。未接收实物的资料不会生成收样时间或样品瓶。</p>
+    <label>历史归属未核实的核对原因（按需填写）<input disabled={blocked} maxLength={1000} value={historyReason} onChange={e=>setHistoryReason(e.target.value)} placeholder="确认所选油样的物理变压器，说明历史安装关系缺失的原因"/></label>
+    <p className="lab-help-text">填写原因并逐项确认警告后，仅按物理变压器分析，不计入已核实现场历史。仅日期资料保留原始精度。</p>
     <label>发布后状态<select value={target} disabled={blocked} onChange={e=>setTarget(e.target.value as PublicationTarget)}><option value="OPEN">未定稿，继续检测与核对</option><option value="FINALIZE" disabled={!can('laboratory.finalize')}>整体定稿，纳入趋势与健康分析</option></select></label>
     {!can('laboratory.finalize')&&<p className="lab-help-text">当前账号可导入未定稿油样；整体定稿需具备定稿权限。</p>}
     <button type="button" disabled={blocked||!selected.length||batch.validation_current!==true} onClick={()=>void preview()}>预览发布结果</button>
@@ -41,7 +44,7 @@ export function ImportPublication({batch,selected,locked,onClear,onPublish}:{bat
         </details>}</td><td>{item.errors.map(code=><p key={code}>{blockers[code]??code}</p>)}</td></tr>)}</tbody></table>
       {review.warnings.length>0&&<fieldset disabled={blocked}><legend>逐项确认来源警告</legend>{review.warnings.map(w=><label className="lab-import-choice" key={w.id}><input type="checkbox" checked={ack.includes(w.id)} onChange={e=>setAck(old=>e.target.checked?[...old,w.id]:old.filter(id=>id!==w.id))}/>{w.message}</label>)}</fieldset>}
       <label className="lab-import-choice"><input type="checkbox" disabled={blocked||!review.can_publish} checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{target==='FINALIZE'?'确认整体定稿：导入后锁定检测数据，进入分析；本操作不生成系统 PDF。':'确认导入为未定稿：暂不进入趋势和健康分析，不生成报告。'}</label>
-      <button type="button" disabled={blocked||!review.can_publish||!confirm||review.warning_ids.some(id=>!ack.includes(id))} onClick={()=>onPublish({expected_revision:review.revision,sample_row_ids:review.sample_row_ids,target:review.target,preview_digest:review.preview_digest,acknowledged_warning_ids:ack})}>确认发布所选油样</button>
+      <button type="button" disabled={blocked||!review.can_publish||!confirm||review.warning_ids.some(id=>!ack.includes(id))} onClick={()=>onPublish({history_reason:historyReason,expected_revision:review.revision,sample_row_ids:review.sample_row_ids,target:review.target,preview_digest:review.preview_digest,acknowledged_warning_ids:ack})}>确认发布所选油样</button>
     </div>}
   </section>;
 }

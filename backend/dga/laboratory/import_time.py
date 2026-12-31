@@ -92,3 +92,16 @@ def decode_time(raw, *, cell_type='TEXT', row_zone=None, batch_zone=None,
         return result
     result.update(precision='INSTANT', utc_instant=instant.isoformat().replace('+00:00','Z'))
     return result
+
+
+def observed(evidence):
+    if evidence['precision']=='INSTANT':
+        return datetime.fromisoformat(evidence['utc_instant'])
+    if evidence['precision']=='DATE':
+        return date.fromisoformat(evidence['business_date'])
+    raise ValueError('unresolved time')
+
+
+def sampling_context(assets, actor, asset_id, evidence):
+    return assets.resolve_sampling_context(actor, asset_id, sampled_at=observed(evidence),
+        **({'source_timezone': evidence['source_timezone']} if evidence['precision']=='DATE' else {}))

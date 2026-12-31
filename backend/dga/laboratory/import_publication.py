@@ -107,19 +107,19 @@ class Publication:
             errors=[i['code'] for r in [row,*tests] for i in r['issues'] if i['severity']=='ERROR']
             local_warnings=[dict(id=i['id'],code=i['id'],message=i['message']) for r in [row,*tests] for i in r['issues'] if i['severity']=='WARNING']
             context=None
-            if p['temporal']['sampled_at']['precision']!='INSTANT': errors.append('complete_timestamp_required')
+            from .import_time import sampling_context
             declared={r['filename'] for r in p['reports']}
             evidence_files=[{k:v for k,v in f.items() if k!='object_key'} for f in snapshot['files']
                             if f['role']!='PDF' or f['filename'] in declared]
-            if p.get('asset') and p['temporal']['sampled_at']['utc_instant']:
-                try:
-                    context=assets.resolve_sampling_context(actor,UUID(p['asset']['id']),sampled_at=datetime.fromisoformat(p['temporal']['sampled_at']['utc_instant']))
-                    if context.location_kind!=p['sampling_context']: errors.append('sampling_context_mismatch')
-                except AssetQueryError: errors.append('verified_context_required')
-            if context is None: errors.append('verified_context_required')
+            if p.get('asset') and p['asset']['historical_context']['status']=='VERIFIED':
+                context=sampling_context(assets,actor,UUID(p['asset']['id']),p['temporal']['sampled_at'])
+            elif p.get('asset'):
+                if not command.history_reason.strip():
+                    errors.append('history_confirmation_required')
+            else:
+                errors.append('asset_identity_required')
             for t in tests:
                 tp=t['parsed_values'];t['publication_warnings']=[dict(code=i['id'],message=i['message']) for i in t['issues'] if i['severity']=='WARNING']
-                if tp['temporal']['measured_at']['precision']!='INSTANT': errors.append('complete_timestamp_required')
                 method=next((m for m in catalog['methods'] if m['id']==tp.get('method_version_id')),None)
                 if method and method['configuration']:
                     for qa in method['configuration'].get('qa_checks',[]):
@@ -153,13 +153,13 @@ class Publication:
                     local_warnings.extend(dict(id=w['code'],code=w['code'],message=w['message']) for record in records for w in (record.quality_snapshot or {}).get('warnings',[]))
             warning_ids=sorted({w['id'] for w in local_warnings})
             warnings.extend(local_warnings)
-            prepared.append(dict(row=row,tests=tests,context=context,source=sources.get(row['source_lab_id']),
+            prepared.append(dict(row=row,tests=tests,context=context,history_reason=command.history_reason.strip() if context is None else None,source=sources.get(row['source_lab_id']),
                 content_digest=content,target=target,outcome=outcome,warning_ids=warning_ids,target_evidence=target_evidence,
                 files=evidence_files))
             public.append(dict(row_id=row['id'],external_sample_id=row['external_sample_id'],outcome=outcome,
                 sample_id=str(target['id']) if target else None,barcode=target['barcode_value'] if target else None,
                 test_count=len(tests),errors=sorted(set(errors)),warning_ids=warning_ids,current_tests=current_tests))
-        payload=dict(revision=batch['revision'],sample_row_ids=[str(i) for i in command.sample_row_ids],target=command.target,
+        payload=dict(history_reason=command.history_reason,revision=batch['revision'],sample_row_ids=[str(i) for i in command.sample_row_ids],target=command.target,
             items=public,warnings=list({w['id']:w for w in warnings}.values()),warning_ids=sorted({w['id'] for w in warnings}),
             can_publish=not any(i['errors'] for i in public),counts=dict(selected_samples=len(public),
                 new_samples=sum(i['outcome']=='NEW' for i in public),skipped=sum(i['outcome']=='SKIP' for i in public)))
@@ -180,6 +180,7 @@ class Publication:
         try: command=PublishImport(**values)
         except ValidationError: fail('invalid_import_input')
         payload=dict(batch_id=str(o._uuid(batch_id)),**command.model_dump(mode='json'))
+        if not command.history_reason: payload.pop('history_reason')
         # Completed intents remain queryable without requiring source bytes to be available again.
         with o.engine.begin() as c:
             self.authorize(c,actor,command.target)
@@ -211,7 +212,7 @@ class Publication:
                             outcome='FINALIZED'
                         c.execute(text('''INSERT INTO laboratory_import_publications(batch_id,row_id,oil_sample_id,source_evidence,published_by,published_at)
                             VALUES(:batch,:row,:sample,CAST(:source AS jsonb),:actor,:now) ON CONFLICT(batch_id,row_id) DO NOTHING'''),
-                            dict(batch=batch['id'],row=item['row']['id'],sample=target['id'],source=dumped(dict(sample=item['row']['reviewed_values'],tests=[t['reviewed_values'] for t in item['tests']],files=item['files'])),actor=actor.user_id,now=now))
+                            dict(batch=batch['id'],row=item['row']['id'],sample=target['id'],source=dumped(dict(history_reason=item['history_reason'],sample=item['row']['reviewed_values'],tests=[t['reviewed_values'] for t in item['tests']],files=item['files'])),actor=actor.user_id,now=now))
                         results.append(dict(row_id=item['row']['id'],sample_id=str(target['id']),barcode=target['barcode_value'],outcome=outcome))
                     remaining=c.execute(text('''SELECT count(*) FROM lab_import_rows r WHERE batch_id=:batch AND sheet='油样信息'
                         AND parsed_values->>'_validation_job_id'=:job AND NOT EXISTS
@@ -220,6 +221,7 @@ class Publication:
                     c.execute(text('UPDATE lab_import_batches SET business_state=:state,updated_by=:actor,updated_at=:now WHERE id=:id'),
                         dict(id=batch['id'],state='PARTIAL' if remaining or batch['summary'].get('unassigned_test_count') else 'COMPLETE',actor=actor.user_id,now=now))
                     result=dict(batch_id=str(batch['id']),target=command.target,items=results)
+                    if command.history_reason: result['history_reason']=command.history_reason
                     o._complete(c,actor,key,'PUBLISH',payload,fingerprint,batch['id'],result)
                     o.audit.append(c,actor,ImportAction.PUBLISHED,entity_id=batch['id'],details=result)
             except LaboratoryError as error:

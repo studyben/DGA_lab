@@ -121,7 +121,7 @@ class ImportPreview:
         original = raw.get(field)
         reviewed = overrides.get(field,original)
         if code=='historical_context_unverified':
-            tip = '请核实完整采样时刻和当时的设备安装关系，未核实前不能发布。'
+            tip = '请确认物理变压器。若缺少完整安装历史，发布前须填写核对原因。'
         elif field in ('sampled_at','received_at','measured_at') or 'timezone' in code:
             tip = '核实原件完整时刻和来源时区。夏令时重复小时须带明确偏移，不能用午夜补日期。'
         elif field in ('formal_asset_id','system_asset_number','sampling_context'):

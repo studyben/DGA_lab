@@ -127,7 +127,7 @@ def test_test_time_issue_reaches_parent_filter_and_expired_preview_is_not_ready(
     receive(imports,actor,batch,[sample],[test])
     queued(imports,actor,batch)
     imports.process_next('date-only')
-    rows=imports.samples(actor,key,severity='INFO',disposition='BLOCKED')
+    rows=imports.samples(actor,key,severity='INFO',disposition='READY')
     assert rows['total']==1 and rows['items'][0]['issue_counts']['INFO']==1
     child=imports.sample(actor,key,rows['items'][0]['id'])['tests']['items'][0]
     imports.revise(actor,key,idempotency_key=str(uuid4()),expected_revision=2,reason='Time from source',

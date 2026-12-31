@@ -712,12 +712,14 @@ class LaboratoryWorkbench:
     def _insert_header(self, connection, test_id, sample_id, actor, submission, now):
         connection.execute(
             text("""INSERT INTO laboratory_tests
-            (id,oil_sample_id,test_type,method_version_id,measured_at,instrument_name,
+            (id,oil_sample_id,test_type,method_version_id,measured_at,measured_date,instrument_name,
              analyst_user_id,notes,created_by,created_at,updated_by,updated_at)
-            VALUES (:id,:sample,:type,:method,:measured,:instrument,:analyst,:notes,
+            VALUES (:id,:sample,:type,:method,:measured,:day,:instrument,:analyst,:notes,
                     :actor,:now,:actor,:now)"""),
             {'id': test_id, 'sample': sample_id, 'type': submission.test_type.value,
-             'method': submission.method_version_id, 'measured': submission.measured_at,
+             'method': submission.method_version_id,
+             'measured': submission.measured_at if isinstance(submission.measured_at,datetime) else None,
+             'day': submission.measured_at if type(submission.measured_at) is date else None,
              'instrument': self._optional_text(submission.instrument_name, 160, 'invalid_instrument'),
              'analyst': actor.user_id, 'notes': self._optional_text(submission.notes, 2000, 'invalid_notes'),
              'actor': actor.user_id, 'now': now},
@@ -949,8 +951,9 @@ class LaboratoryWorkbench:
         return row['id']
 
     @staticmethod
-    def _validate_submission(submission):
-        if submission.measured_at.tzinfo is None:
+    def _validate_submission(submission, *, imported=False):
+        when = submission.measured_at
+        if (not isinstance(when, datetime) and not (imported and type(when) is date)) or (isinstance(when, datetime) and when.tzinfo is None):
             raise LaboratoryError('timestamp_requires_timezone')
         expected = {
             TestType.DGA: DgaResultInput,
