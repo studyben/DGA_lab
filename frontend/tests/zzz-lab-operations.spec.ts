@@ -57,6 +57,11 @@ test('只读用户可看指标台账但不能确认身份或变更容器', async
   await page.goto('/lab/samples');
   await expect(page.getByRole('table', { name: '油样台账' })).toBeVisible();
   await expect(page.getByRole('table', { name: '油样台账' }).getByRole('link')).toHaveCount(0);
+  // Earlier import scenarios can move the seeded sample beyond the first page.
+  await page.getByLabel('条码筛选', { exact: true }).fill('DGA-20260802-000001');
+  await page.getByRole('button', { name: '应用筛选', exact: true }).click();
+  await expect(page.getByRole('table', { name: '油样台账' }).locator('tbody tr')).toHaveCount(1);
+  await expect(page.getByRole('table', { name: '油样台账' }).getByRole('link')).toHaveCount(0);
   await page.getByRole('button', { name: '查看运营信息 DGA-20260802-000001', exact: true }).click();
   await expect(page.getByRole('region', { name: '油样运营信息' })).toBeVisible();
   await page.getByText('操作历史（0 条）', { exact: true }).click();
