@@ -3,7 +3,7 @@ import { useAuth } from '../../Auth';
 import './operations.css';
 
 export const sampleStates: Record<string, string> = { IDENTITY_PENDING: '身份待确认', RECEIVED: '已收样', DETECTING: '检测中', COMPLETED: '检测完成', REPORTED: '已报告' };
-export const chicagoTime = (value: string) => new Date(value).toLocaleString('zh-CN', { timeZone: 'America/Chicago', hour12: false });
+export const chicagoTime = (value: string) => value.length===10 ? value+'（仅日期）' : new Date(value).toLocaleString('zh-CN', { timeZone: 'America/Chicago', hour12: false });
 type SampleRow = { id: string; barcode_value: string; sample_number: string; site_name: string; equipment_serial: string; state: string; created_at: string; received_at: string|null; capture_channel?:string;purpose?:string;physical_received?:boolean;import_provenance?:{source_lab_name?:string;external_sample_id?:string;source_note?:string|null}|null; sampled_at: string; test_types: string[] };
 type Ledger = { samples: SampleRow[]; total: number; page: number; page_size: number };
 type Dashboard = { metrics: Record<string, number>; business_date: string; as_of: string; recent_samples: SampleRow[] };

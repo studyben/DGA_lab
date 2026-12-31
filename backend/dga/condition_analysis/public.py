@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from dga.assets.public import TransformerReader
 from dga.laboratory.public import FinalizedResultReader, finalized_measurement_evidence
+from .ordering import span, unique_latest
 from .statistics import calculate, metric
 from dga.shared.contracts import ModuleDescriptor
 from dga.shared.auth.public import ActorContext, require_permission
@@ -63,7 +64,7 @@ class TransformerTrends:
         start, end = query.instants()
         points = [finalized_measurement_evidence(p) for p in self._laboratory.finalized_measurements(actor, asset_id, start, end)
                   if p.test_type == query.test_type and p.analyte == query.analyte]
-        points.sort(key=lambda p: (p['sampled_at'], p['sample_id'], p['test_id']))
+        points.sort(key=lambda p: (span(p)[0], p['sample_id'], p['test_id']))
         groups = {}
         latest_group_id = None
         for point in points:
@@ -72,6 +73,11 @@ class TransformerTrends:
                 latest_group_id = point['group_id']
                 groups[point['group_id']] = {key: point[key] for key in ('method_version_id', 'method_name', 'version_label', 'unit')}
                 groups[point['group_id']]['id'] = point['group_id']
+        candidate_groups = [p for p in points if p['group_id'] in groups]
+        if candidate_groups:
+            from .ordering import latest
+            leaders = {p['group_id'] for p in latest(candidate_groups)}
+            latest_group_id = next(iter(leaders)) if len(leaders)==1 else None
         selected_id = query.group_id if query.group_id is not None else latest_group_id
         selected = groups.get(selected_id)
         for point in points:
@@ -96,8 +102,8 @@ class TransformerTrends:
         numeric = [p for p in points if not p['exclusion_reasons']]
         statistics = calculate(numeric)
         return {'asset': asset, 'points': points, 'groups': list(groups.values()), 'selected_group': selected,
-                'latest': observed[-1] if observed else None, 'latest_numeric': numeric[-1] if numeric else None,
-                'latest_time_tied': len(observed) > 1 and observed[-1]['sampled_at'] == observed[-2]['sampled_at'],
+                'latest': unique_latest(observed), 'latest_numeric': unique_latest(numeric),
+                'latest_time_tied': bool(observed) and unique_latest(observed) is None,
                 'numeric_count': len(numeric), 'statistics': statistics}
 
 

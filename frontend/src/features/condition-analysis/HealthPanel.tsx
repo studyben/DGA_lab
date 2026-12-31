@@ -9,7 +9,7 @@ type Source={asset_id:string;status:string;reason:string|null;latest_time_tied?:
     method_version_id:string;method_name:string;version_label:string;unit:string|null;qualifier:string;value:string|null;test_id:string;sample_id:string}};
 type Assessment=State&{subject_id:string;own:State;descendants:State;checked_at:string;evaluated_at:string;evaluation_id:string;
   sources:Source[];assets:{id:string;serial_number:string;system_asset_number:string}[]};
-const time=(value:string)=>new Date(value).toLocaleString('zh-CN');
+const time=(value:string)=>value.length===10 ? value+'（仅日期）' : new Date(value).toLocaleString('zh-CN');
 
 export function HealthPanel({assetId}:{assetId:string}){
   const {can}=useAuth();

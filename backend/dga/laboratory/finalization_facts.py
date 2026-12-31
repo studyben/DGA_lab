@@ -1,7 +1,7 @@
 """Laboratory-owned immutable finalization capture and versioned evidence decoding."""
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -138,8 +138,8 @@ class _NativeSample(_Sample):
 class _Metadata(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True)
     result_origin: Literal['LOCAL_LAB', 'EXTERNAL_LAB'] | None = None
-    sampled_at_precision: Literal['INSTANT'] | None = None
-    measured_at_precision: Literal['INSTANT'] | None = None
+    sampled_at_precision: Literal['INSTANT', 'DATE'] | None = None
+    measured_at_precision: Literal['INSTANT', 'DATE'] | None = None
     sampling_context_verification: Literal['VERIFIED', 'PHYSICAL_IDENTITY_ONLY'] | None = None
 
 
@@ -175,6 +175,7 @@ class _Native(BaseModel):
 
 
 class _BulkSample(_NativeSample):
+    sampled_at: AwareDatetime | date
     received_at: AwareDatetime | None
     physical_received: bool
     import_provenance: dict
@@ -193,6 +194,7 @@ class _BulkSample(_NativeSample):
 
 
 class _BulkActive(_Active):
+    measured_at: AwareDatetime | date
     result_origin: Literal['LOCAL_LAB', 'EXTERNAL_LAB']
     analyst_user_id: UUID | None
     source_evidence: dict | None
@@ -212,13 +214,14 @@ class _Bulk(_Native):
 
 class _MeasurementSample(BaseModel):
     barcode: str
-    sampled_at: AwareDatetime
+    sampled_at: AwareDatetime | date
     site_name: str
     equipment_serial: str
     asset_snapshot: dict | None
 
 
 class _MeasurementTest(_Test):
+    measured_at: AwareDatetime | date
     result_origin: Literal['LOCAL_LAB', 'EXTERNAL_LAB']
 
 
@@ -303,7 +306,7 @@ class FinalizationFacts:
                          key=lambda r: (r['test_type'], r['created_at'], r['test_id']))
         payload = dict(schema_version=2, sample=dict(
             oil_sample_id=str(sample_id), formal_asset_id=str(sample['formal_asset_id']),
-            barcode=sample['barcode_value'], sampled_at=self._json_value(sample['sampled_at']),
+            barcode=sample['barcode_value'], sampled_at=self._json_value(sample['sampled_at'] or sample['sampled_date']),
             received_at=self._json_value(sample['received_at']), site_name=sample['site_name'],
             equipment_serial=sample['equipment_serial'], notes=sample['notes'], identity_status=sample['identity_status'],
             asset_snapshot=sample['asset_snapshot'], package_snapshot=sample['package_snapshot']),
@@ -319,14 +322,17 @@ class FinalizationFacts:
             payload['sample'].update(physical_received=sample['physical_received'],
                                      import_provenance=sample['import_provenance'])
             payload['read_metadata'] = dict(result_origin='EXTERNAL_LAB' if sample['import_provenance']['source_kind']=='THIRD_PARTY' else 'LOCAL_LAB',
-                sampled_at_precision='INSTANT', measured_at_precision='INSTANT', sampling_context_verification='VERIFIED')
+                sampled_at_precision='DATE' if sample['sampled_date'] else 'INSTANT',
+                measured_at_precision='DATE' if all(r['measured_date'] for r in rows) else
+                    None if any(r['measured_date'] for r in rows) else 'INSTANT',
+                sampling_context_verification=sample['import_provenance'].get('verification','VERIFIED'))
         header = dict(oil_sample_id=sample_id, finalization_token=token, snapshot_schema_version=version,
-                      physical_asset_id=sample['formal_asset_id'], sampled_at=sample['sampled_at'], fact_snapshot=payload)
+                      physical_asset_id=sample['formal_asset_id'], sampled_at=sample['sampled_at'], sampled_date=sample['sampled_date'], fact_snapshot=payload)
         decoded = self.decode(header)
         connection.execute(text("""INSERT INTO laboratory_finalization_facts
-            (oil_sample_id,finalization_token,snapshot_schema_version,physical_asset_id,sampled_at,fact_snapshot)
-            VALUES (:sample,:token,:version,:asset,:sampled,CAST(:payload AS jsonb))"""),
-            dict(sample=sample_id, token=token, version=version, asset=sample['formal_asset_id'], sampled=sample['sampled_at'],
+            (oil_sample_id,finalization_token,snapshot_schema_version,physical_asset_id,sampled_at,sampled_date,fact_snapshot)
+            VALUES (:sample,:token,:version,:asset,:sampled,:day,CAST(:payload AS jsonb))"""),
+            dict(sample=sample_id, token=token, version=version, asset=sample['formal_asset_id'], sampled=sample['sampled_at'], day=sample['sampled_date'],
                  payload=decoded.serialized))
         return decoded
 
@@ -338,7 +344,7 @@ class FinalizationFacts:
             model = _Legacy.model_validate(payload) if version == 1 else _Native.model_validate(payload) if version == 2 else _Bulk.model_validate(payload) if version == 3 else None
             if model is None or model.finalization.token != row['finalization_token']:
                 raise ValueError('invalid fact version/token')
-            if model.sample.sampled_at != row['sampled_at'] or row['physical_asset_id'] is None:
+            if model.sample.sampled_at != (row['sampled_at'] or row.get('sampled_date')) or row['physical_asset_id'] is None:
                 raise ValueError('invalid frozen sampling identity')
             asset = model.sample.asset_snapshot
             if asset and asset.get('formal_asset_id') is not None:
@@ -439,7 +445,7 @@ class FinalizationFacts:
                 'fields': fields,
                 'configuration': configuration,
             },
-            'measured_at': self._json_value(row['measured_at']),
+            'measured_at': self._json_value(row['measured_at'] or row['measured_date']),
             'instrument_name': row['instrument_name'],
             'quality_snapshot': row['quality_snapshot'],
             'notes': row['notes'],
@@ -448,7 +454,7 @@ class FinalizationFacts:
 
     @classmethod
     def _json_value(cls, value):
-        if isinstance(value, datetime):
+        if isinstance(value, date):
             return value.isoformat()
         if isinstance(value, Decimal):
             return format(value, 'f')

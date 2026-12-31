@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import StrEnum
 from hashlib import sha256
@@ -149,7 +149,7 @@ class TestRecord:
     id: UUID
     test_type: TestType
     method: MethodConfiguration
-    measured_at: datetime
+    measured_at: datetime | date
     instrument_name: str | None
     analyst_user_id: UUID | None
     notes: str | None
@@ -821,7 +821,7 @@ class LaboratoryWorkbench:
                 WHERE a.test_id=:test ORDER BY o.created_at,o.id"""), {'test': row['id']}
             ).mappings()
         )
-        return TestRecord(row['id'], TestType(row['test_type']), method, row['measured_at'],
+        return TestRecord(row['id'], TestType(row['test_type']), method, row['measured_at'] or row['measured_date'],
                           row['instrument_name'], row['analyst_user_id'], row['notes'], result,
                           attachments, row['selected_for_report'], row['created_at'], row['updated_at'],
                           row['instrument_id'], row['quality_snapshot'], row['source_evidence'])

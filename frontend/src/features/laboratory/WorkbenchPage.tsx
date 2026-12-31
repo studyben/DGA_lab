@@ -353,7 +353,7 @@ export function WorkbenchPage() {
       <section className="reception-panel">
         <div className="section-heading"><div><span className="step">03 / 基础信息</span><h2>核对或修正油样信息</h2></div></div>
         <form className="reception-form" onSubmit={saveBasics}>
-          <label>采样时间<input name="sampled_at" type="datetime-local" defaultValue={localDateTime(data.sample.sampled_at)} disabled={data.testing_status !== 'OPEN'||data.sample.capture_channel==='BULK'} required /></label>
+          <label>采样时间<input name="sampled_at" type={data.sample.sampled_at.length===10?"text":"datetime-local"} defaultValue={data.sample.sampled_at.length===10?data.sample.sampled_at+"（仅日期）":localDateTime(data.sample.sampled_at)} disabled={data.testing_status !== 'OPEN'||data.sample.capture_channel==='BULK'} required /></label>
           <label>收样时间<input name="received_at" type="datetime-local" defaultValue={localDateTime(data.sample.received_at)} disabled={data.testing_status !== 'OPEN'||data.sample.capture_channel==='BULK'} required /></label>
           <label>现场名称<input name="site_name" defaultValue={data.sample.site_name} disabled={data.sample.identity_status === 'ASSOCIATED' || data.testing_status !== 'OPEN'} required /></label>
           <label>设备序列号<input name="equipment_serial" defaultValue={data.sample.equipment_serial} disabled={data.sample.identity_status === 'ASSOCIATED' || data.testing_status !== 'OPEN'} required /></label>
@@ -385,7 +385,7 @@ export function WorkbenchPage() {
         </div>
         <p className="lab-help-text">新增检测按钮不可用或找不到所需方法时，请到侧栏“实验室配置” → “方法版本”添加并启用对应方法，同时确认“检测类型”已启用；没有配置权限时请联系实验室管理员。</p>
         {data.tests.length === 0 ? <p className="no-results">尚无检测记录。</p> : <div className="test-list">{data.tests.map((record, index) => <article className="test-card" aria-label={`${TYPE_LABEL[record.test_type]} 检测 #${index + 1}`} key={record.id}>
-          <div><span className="test-type">{TYPE_LABEL[record.test_type]}</span><strong>{TYPE_LABEL[record.test_type]} 检测 #{index + 1}</strong><p>{new Date(record.measured_at).toLocaleString('zh-CN')} · {record.instrument_name || '未填写仪器'}</p></div>
+          <div><span className="test-type">{TYPE_LABEL[record.test_type]}</span><strong>{TYPE_LABEL[record.test_type]} 检测 #{index + 1}</strong><p>{record.measured_at.length===10? record.measured_at+'（仅日期）' : new Date(record.measured_at).toLocaleString('zh-CN')} · {record.instrument_name || '未填写仪器'}</p></div>
           <div className="measurement-preview">{Object.entries(resultMeasurements(record)).slice(0, 3).map(([code, item]) => <span key={code}>{code.toUpperCase()} {item.qualifier === 'EQ' ? '' : `${item.qualifier} `}{item.value ?? ''}</span>)}</div>
           <div className="quality-evidence"><p>{record.method.display_name} · {record.method.version_label}</p><p>检测时校准：{STATUS_LABEL[record.quality_snapshot?.calibration.status ?? 'NOT_LINKED']}</p>
             {record.quality_snapshot?.qa_results.map(q=><p key={q.code}>{q.label}：{STATUS_LABEL[q.status]} {q.note}</p>)}</div>

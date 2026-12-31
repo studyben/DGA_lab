@@ -82,7 +82,7 @@ export function SampleOperationsPanel({ barcode, identity = false, onChanged }: 
     {!data && !read.error && <p role="status">正在读取油样运营信息…</p>}
     {data && <>
       <p>{data.sample.barcode_value} · {data.sample.site_name} · {data.sample.equipment_serial}</p>
-      <p>采样时间：{chicagoTime(data.sample.sampled_at)}（America/Chicago）· {pending ? '身份待确认' : '已关联正式资产'}</p>
+      <p>采样时间：{chicagoTime(data.sample.sampled_at)}{data.sample.sampled_at.length>10?'（America/Chicago）':''}· {pending ? '身份待确认' : '已关联正式资产'}</p>
       {identity && pending && data.testing_status === 'OPEN' && can('laboratory.write') && <>
         <fieldset disabled={busy || needsReload} className="lab-identity-selection">
           <legend>选择采样时的正式资产</legend>

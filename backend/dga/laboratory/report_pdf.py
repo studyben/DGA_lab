@@ -81,7 +81,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
 
     header()
     line('条码号', sample['barcode'])
-    line('采样时间', sample['sampled_at'])
+    line('采样日期（仅日期）' if len(sample['sampled_at'])==10 else '采样时间', sample['sampled_at'])
     if source and not sample.get('physical_received'):
         line('实物接收', '未接收实物')
     else:
@@ -142,7 +142,7 @@ def render_report_pdf(snapshot: dict, generated_at: datetime) -> bytes:
             line('方法版本', method['version_label'])
         if method.get('method_code'):
             line('标准参考', method['method_code'])
-        line('检测时间', result.get('measured_at'))
+        line('检测日期（仅日期）' if len(result.get('measured_at') or '')==10 else '检测时间', result.get('measured_at'))
         if evidence is None and result.get('instrument_name'):
             line('仪器', result['instrument_name'])
         quality = result.get('quality_snapshot')
