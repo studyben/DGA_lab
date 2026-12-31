@@ -48,7 +48,7 @@ class OriginalReceipts:
         upload = False
         with o.engine.begin() as c:
             key, fingerprint, previous = o._intent(c, actor, idempotency_key, 'RECEIVE', payload)
-            batch = o._locked(c, batch_id)
+            batch = o._locked(c, batch_id, allow_cancelled=bool(previous and previous['state']=='COMPLETED'))
             required = ('WORKBOOK',) if batch['input_format'] == 'XLSX' else ('SAMPLES', 'TESTS')
             if previous and previous['state']=='REJECTED':
                 fail(previous['result']['code'], previous['result']['status'])
@@ -131,6 +131,8 @@ class OriginalReceipts:
         if upload:
             try:
                 o.files.put(object_key=internal, content=content, content_type=content_type)
+                if o.files.get(object_key=internal) != content:
+                    raise ObjectStorageError('import_source_integrity')
             except Exception as error:
                 with o.engine.begin() as c:
                     _, _, current = o._intent(c, actor, key, 'RECEIVE', payload)

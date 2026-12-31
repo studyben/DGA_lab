@@ -42,7 +42,7 @@ def history(owner,actor,batch_id,*,page=1):
     if type(page) is not int or not 1<=page<=100000: fail('invalid_import_input')
     with owner.engine.begin() as c:
         owner._authorize(c,actor)
-        owner._locked(c,batch_id)
+        owner._locked(c,batch_id,allow_cancelled=True)
         params=dict(id=owner._uuid(batch_id),offset=(page-1)*20)
         row=c.execute(text("""WITH events AS(
             SELECT r.*,u.display_name FROM lab_import_revisions r JOIN users u ON u.id=r.actor_id

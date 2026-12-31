@@ -153,7 +153,7 @@ class ValidationJobs:
                 except IdentityError:
                     authorized=False
                     actor=ActorContext(UUID(candidate['request_actor']['user_id']),'','',frozenset(),frozenset(),False)
-                batch=o._locked(c,candidate['batch_id'])
+                batch=o._locked(c,candidate['batch_id'],allow_cancelled=True)
                 job=c.execute(text('SELECT * FROM lab_import_jobs WHERE id=:id FOR UPDATE SKIP LOCKED'),
                     {'id':candidate['id']}).mappings().first()
                 if not job or (job['state']!='QUEUED' and not
@@ -205,7 +205,7 @@ class ValidationJobs:
         except IdentityError:
             authorized=False
             actor=ActorContext(UUID(candidate['request_actor']['user_id']),'','',frozenset(),frozenset(),False)
-        batch=self.o._locked(c,candidate['batch_id'])
+        batch=self.o._locked(c,candidate['batch_id'],allow_cancelled=True)
         job=c.execute(text('SELECT * FROM lab_import_jobs WHERE id=:id FOR UPDATE'),
             {'id':self.o._uuid(claim['job_id'])}).mappings().one()
         if (job['state']!='RUNNING' or str(job['claim_token'])!=claim['claim_token']

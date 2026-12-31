@@ -13,12 +13,12 @@ type Candidate = {id?:string;kind?:string;record_key?:string;sheet?:string;row?:
 type Row={sheet:Sheet;row:number;values:Values;original_values:Values;candidates:Candidate[];target_id?:string;target_key?:string;system_asset_number?:string;references?:unknown;resolved_context?:unknown};
 type Issue={id?:string;code:string;sheet:string;row:number;field:string;severity:'WARNING'|'ERROR';message:string};
 type Operation={outcome:string;batch_id:string;targets?:{kind:string;target_id?:string;target_key?:string;system_asset_number?:string}[]};
-type Meta={id:string;filename:string;format_version:number;mode:'SITES'|'ASSETS';state:'STAGED'|'VALIDATED'|'PUBLISHED'|'FAILED'};
+type Meta={id:string;filename:string;format_version:number;mode:'SITES'|'ASSETS';cancel_reason?:string;state:'CANCELLED'|'STAGED'|'VALIDATED'|'PUBLISHED'|'FAILED'};
 type Batch=Meta & {validation_revision:number;page:number;total_rows:number;rows:Row[];issues:Issue[];summary:{total_rows:number;error_count:number;warning_count:number;by_kind?:Record<string,{new_rows:number;reference_rows:number}>};duplicate_batches:Meta[];duplicate_total:number;operation_result?:Operation};
 type History={batches:Meta[];total:number;page:number};
 type RevisionHistory={changes:{revision:number;reason:string;sheet:string;row:number;before:Values;after:Values;display_name:string;occurred_at:string}[];total:number};
 type RevisionRequest={expected_revision:number;changes:{sheet:Sheet;row:number;values:Values}[];reason:string};
-type Pending={key:string;kind:'upload'|'revise'|'publish';digest:string;batch?:string;mode?:'SITES'|'ASSETS';format_version?:number;revision_request?:RevisionRequest};
+type Pending={key:string;kind:'cancel'|'upload'|'revise'|'publish';digest:string;batch?:string;mode?:'SITES'|'ASSETS';format_version?:number;revision_request?:RevisionRequest};
 const root='/api/assets/imports';
 
 const columns:Record<Sheet,string[]>={Customers:['record_key','decision','customer_id','customer_name','source_note'],Sites:['record_key','decision','site_id','site_name','customer_ref','location_text','product_lines','pv_power_mw','ess_power_mw','ess_energy_mwh','commissioning_date','grid_status','operation_status','source_note'],Materials:['record_key','decision','material_number','model','asset_type','source_note'],Assets:['record_key','decision','serial_number','material_ref','product_line','machine_type','status','location_kind','effective_at','parent_record_key','site_id','site_name','power_mw','energy_mwh','equipment_name','tag_number','commissioning_date','battery_manufacturer','source_note']};
@@ -32,7 +32,7 @@ function isRevisionRequest(value:unknown):value is RevisionRequest {
   return Object.entries(change.values).every(([field,v])=>(field==='reason'||columns[change.sheet as Sheet].includes(field))&&(v===null||typeof v==='string'&&Array.from(v).length<=2000||typeof v==='number'&&Number.isFinite(v)||typeof v==='boolean'));
 }
 
-const stateNames:Record<string,string>={STAGED:'待后台校验',VALIDATED:'待核对 / 可提交',FAILED:'文件或校验失败',PUBLISHED:'已整批发布'};
+const stateNames:Record<string,string>={CANCELLED:'已取消',STAGED:'待后台校验',VALIDATED:'待核对 / 可提交',FAILED:'文件或校验失败',PUBLISHED:'已整批发布'};
 const messages:Record<string,string>={import_has_errors:'还有阻断问题，请先逐行核对。',import_warnings_unacknowledged:'请逐项确认全部警告，可切换预览页继续核对。',import_stale_validation:'预览已变化，请重新加载并核对。',import_operation_conflict:'操作键与原请求内容不同，请先查询原操作结果。',object_storage_unavailable:'原文件服务暂不可用，结果未确认；请查询原操作后重试。',import_submit_unavailable:'上传结果未确认，请先查询原操作。',import_revision_unavailable:'核对结果未确认，请先查询原操作。',import_publish_unavailable:'发布结果未确认，请先查询原操作。',permission_denied:'当前账号没有此操作权限。',session_expired:'登录已失效，请重新登录后查询原操作。',csrf_rejected:'会话已更新，请刷新页面后查询原操作。',invalid_import_revision:'核对内容不符合格式，请检查字段和原因。',import_already_published:'批次已发布，不能继续修改。'};
 const text=(v:unknown)=>v==null?'未提供':String(v);
 async function errorMessage(response:Response,parsed?:{code?:string}) {const body=parsed??await response.json().catch(()=>({}));return messages[body.code]??`操作未成功（${response.status}），请检查输入或重新读取批次。`;}
@@ -40,7 +40,9 @@ async function errorMessage(response:Response,parsed?:{code?:string}) {const bod
 export function V2ImportPanel({mode}:{mode:'SITES'|'ASSETS'}) {
   const {session}=useAuth();
   const isSites=mode==='SITES',title=isSites?'现场':'设备物料';
+  const [stopReason,setStopReason]=useState('');
   const [selected,setSelected]=useState(()=>new URLSearchParams(location.search).get('batch')??'');
+  useEffect(()=>setStopReason(''),[selected]);
   const [batch,setBatch]=useState<Batch|null>(null);
   const [page,setPage]=useState(1),[historyPage,setHistoryPage]=useState(1),[revisionPage,setRevisionPage]=useState(1);
   const [duplicatePage,setDuplicatePage]=useState(1),[uploadProgress,setUploadProgress]=useState<number|null>(null);
@@ -118,7 +120,7 @@ export function V2ImportPanel({mode}:{mode:'SITES'|'ASSETS'}) {
     try{
       if(kind==='upload'&&file!.size>10*1024*1024)throw new Error('导入文件不得超过10 MiB，请分批。');
       const batchId=retained?.batch??batch?.id;
-      const payload=retained?.revision_request??(kind==='upload'?undefined:kind==='revise'?{expected_revision:batch!.validation_revision,changes:[{sheet:editing!.sheet,row:editing!.row,values:{...draft,reason:reason.trim()}}],reason:reason.trim()}:{validation_revision:batch!.validation_revision,acknowledged_warning_ids:[...ack].sort()});
+      const payload=retained?.revision_request??(kind==='upload'?undefined:kind==='cancel'?{expected_revision:batch!.validation_revision,reason:stopReason.trim()}:kind==='revise'?{expected_revision:batch!.validation_revision,changes:[{sheet:editing!.sheet,row:editing!.row,values:{...draft,reason:reason.trim()}}],reason:reason.trim()}:{validation_revision:batch!.validation_revision,acknowledged_warning_ids:[...ack].sort()});
       const bytes=kind==='upload'?await file!.arrayBuffer():new TextEncoder().encode(JSON.stringify(payload));
       const originalSignature=importPayloadDigest(bytes)+(kind==='upload'?`:${file!.name}`:'');
       const signature=`2:${mode}:`+originalSignature;
@@ -137,12 +139,15 @@ export function V2ImportPanel({mode}:{mode:'SITES'|'ASSETS'}) {
         request.onerror=()=>reject(new TypeError('连接中断，结果尚未确认'));
         request.ontimeout=()=>reject(new Error('响应超时，结果尚未确认，请查询原操作。'));
         setUploadProgress(0);request.send(file);
-      }):await fetch(`${root}/${batchId}/${kind==='revise'?'revisions':'publish'}`,{
+      }):await fetch(`${root}/${batchId}/${kind==='cancel'?'cancel':kind==='revise'?'revisions':'publish'}`,{
         method:'POST',credentials:'same-origin',signal:AbortSignal.timeout(45000),headers:{'X-CSRF-Token':session.csrf_token,'Content-Type':'application/json'},body:JSON.stringify({...payload,idempotency_key:pending.key})});
       if(!response.ok){
         const failure:{code?:string}=(await response.json().catch(()=>({})))??{};
         // The server checks an existing intent first. This exact domain rejection
         // precedes all revision writes; lookup404 or an arbitrary409 proves nothing.
+        if(kind==='cancel'&&response.status===409&&['import_already_published','import_cancelled','import_stale_validation'].includes(failure.code??'')){
+          sessionStorage.removeItem(storageKey);setRefresh(v=>v+1);throw new Error('批次状态已变化，请重新核对。');
+        }
         const terminal=kind==='revise'&&response.status===409&&failure.code==='import_already_published';
         const rejected=terminal||kind==='revise'&&response.status===409&&failure.code==='import_stale_validation';
         if(rejected){
@@ -158,7 +163,7 @@ export function V2ImportPanel({mode}:{mode:'SITES'|'ASSETS'}) {
       // This authoritative result is already displayed. A same-version reread
       // must not clear warnings the user confirms before that response arrives.
       seen.current=`${result.id}:${result.validation_revision}`;setBatch(result);
-      setNotice(kind==='upload'?`${title}文件已接收，等待后台校验。`:kind==='revise'?'核对已保存，预览已更新，请重新确认警告。':result.operation_result?.outcome==='PUBLISHED'?(isSites?'客户与现场已整批发布。':'设备与相关主数据已整批发布。'):'正式资料已变化，预览已刷新，尚未发布；请重新核对。');
+      setNotice(kind==='cancel'?'批次已取消，原文件已保留。':kind==='upload'?`${title}文件已接收，等待后台校验。`:kind==='revise'?'核对已保存，预览已更新，请重新确认警告。':result.operation_result?.outcome==='PUBLISHED'?(isSites?'客户与现场已整批发布。':'设备与相关主数据已整批发布。'):'正式资料已变化，预览已刷新，尚未发布；请重新核对。');
     }catch(e){setError(e instanceof TypeError?'连接中断，结果尚未确认，请查询原操作；不要重新创建上传。':e instanceof Error&&e.name!=='TimeoutError'?e.message:'响应超时，结果尚未确认，请查询原操作；不要重新创建上传。');}
     finally{lock.current=false;setBusy(false);setUploadProgress(null);}
   }
@@ -184,11 +189,16 @@ export function V2ImportPanel({mode}:{mode:'SITES'|'ASSETS'}) {
     {batch&&<section className="dashboard-table-panel" aria-label={`${title}导入预览`}>
       <div className="table-toolbar"><h2>{batch.filename}</h2><span>{stateNames[batch.state]}</span><a className="button" href={`${root}/${batch.id}/source`}>下载原始上传文件</a></div>
       <p className="import-note">批次 {batch.id} · 核对修订 {batch.validation_revision} · 总行数 {batch.summary.total_rows} · 阻断 {batch.summary.error_count} · 警告 {batch.summary.warning_count}</p>
+      {batch.cancel_reason?<p role="status">已取消 · {batch.cancel_reason}。原始文件保留。</p>:batch.state!=='PUBLISHED'&&<details><summary>取消本批导入</summary>
+        <p>停止未提交的资料，保留原件。本操作不可撤销。</p>
+        <label>取消原因<input value={stopReason} maxLength={1000} disabled={busy} onChange={e=>setStopReason(e.target.value)}/></label>
+        <button disabled={busy||!!editing||!!retainedRevision||!stopReason.trim()} onClick={()=>void mutate('cancel')}>确认取消本批导入</button>
+      </details>}
       {batch.state==='STAGED'&&<p>后台正在校验，页面将自动更新；无需重复上传。</p>}
       {batch.duplicate_batches.length>0&&<section aria-label="相同文件已有结果"><h3>相同文件的已有批次（已发布优先）</h3>{batch.duplicate_batches.map(b=><p key={b.id}><a href={importBatchHref(b)}>{b.filename}（v{b.format_version} {b.mode} · {stateNames[b.state]}）</a></p>)}<p>第 {duplicatePage} 页 / 共 {batch.duplicate_total} 条</p><button disabled={duplicatePage<=1} onClick={()=>setDuplicatePage(n=>n-1)}>上一页相同文件</button><button disabled={duplicatePage*20>=batch.duplicate_total} onClick={()=>setDuplicatePage(n=>n+1)}>下一页相同文件</button></section>}
       <label>筛选本页预览与问题<input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="名称、记录键、来源备注或问题文字"/></label>
       <h3>逐项问题</h3><div id="import-issues" tabIndex={-1} className="dashboard-table-scroll"><table aria-label={`${title}导入问题`}><thead><tr><th>表 / 行</th><th>字段</th><th>级别</th><th>说明</th></tr></thead><tbody>{issues.map((i,n)=><tr key={i.id??n}><td>{i.sheet} / {i.row||'文件'} {batch.rows.some(r=>r.sheet===i.sheet&&r.row===i.row)&&<button onClick={()=>edit(batch.rows.find(r=>r.sheet===i.sheet&&r.row===i.row)!)}>定位问题</button>}</td><td>{labels[i.field]??i.field}</td><td>{i.severity==='ERROR'?'阻断':'需确认'}</td><td>{i.message}</td></tr>)}</tbody></table></div>
-      {(isSites?['Customers','Sites']:['Customers','Sites','Materials','Assets']).map(sheet=><section key={sheet} aria-label={`${sheet}预览`}><h3>{sheet} · 全批新增 {batch.summary.by_kind?.[sheet]?.new_rows??rows.filter(r=>r.sheet===sheet&&r.values.decision==='NEW').length} / 引用 {batch.summary.by_kind?.[sheet]?.reference_rows??rows.filter(r=>r.sheet===sheet&&r.values.decision==='REFERENCE').length}</h3><div className="dashboard-table-scroll"><table aria-label={isSites?'现场导入记录':`${sheet}导入记录`}><thead><tr><th>表 / 行 / 记录键</th><th>名称 / 引用 / 上下文</th><th>处理决定</th><th>来源备注 / 原值与采用值</th><th>操作</th></tr></thead><tbody>{rows.filter(r=>r.sheet===sheet).map(r=><tr key={`${r.sheet}:${r.row}`}><td>{r.sheet} / {r.row} / {r.values.record_key}<br/>{r.system_asset_number}</td><td>{text(r.values.site_name??r.values.customer_name??r.values.serial_number??r.values.material_number)}<br/>{text(r.values.customer_ref??r.values.material_ref)}{r.resolved_context!=null&&<pre>{JSON.stringify(r.resolved_context,null,2)}</pre>}</td><td>{r.values.decision==='NEW'?'确认新增':r.values.decision==='REFERENCE'?'引用已有':'待决定'}</td><td className="site-import-note">{text(r.values.source_note)}<details><summary>查看原值与采用值</summary>{Object.keys({...r.original_values,...r.values}).map(k=><p key={k}>{labels[k]??k}：原始 {text(r.original_values[k])} / 采用 {text(r.values[k])}</p>)}</details></td><td>{batch.state!=='PUBLISHED'?<button disabled={busy} onClick={()=>edit(r)}>核对 {r.sheet} 第{r.row}行</button>:r.sheet==='Sites'?<a href={`/assets/sites/${r.target_id}?product_line=${String(r.values.product_lines).includes('PV')?'PV':'ESS'}&return_to=${encodeURIComponent(importBatchHref(batch))}`}>查看现场</a>:r.sheet==='Assets'?<a href={`/assets/equipment/${r.target_id}?return_to=${encodeURIComponent(importBatchHref(batch))}`}>查看设备</a>:r.sheet==='Materials'?<a href={`#material-${r.row}`}>物料 {r.target_key}</a>:r.target_id}</td></tr>)}</tbody></table></div>{sheet==='Materials'&&batch.state==='PUBLISHED'&&rows.filter(r=>r.sheet==='Materials').map(r=><div id={`material-${r.row}`} key={r.row}><p>物料 {r.target_key} · {text(r.values.model)} · {text(r.values.asset_type)}</p><ImportSourcesPanel kind="materials" id={r.target_key!}/></div>)}</section>)}
+      {(isSites?['Customers','Sites']:['Customers','Sites','Materials','Assets']).map(sheet=><section key={sheet} aria-label={`${sheet}预览`}><h3>{sheet} · 全批新增 {batch.summary.by_kind?.[sheet]?.new_rows??rows.filter(r=>r.sheet===sheet&&r.values.decision==='NEW').length} / 引用 {batch.summary.by_kind?.[sheet]?.reference_rows??rows.filter(r=>r.sheet===sheet&&r.values.decision==='REFERENCE').length}</h3><div className="dashboard-table-scroll"><table aria-label={isSites?'现场导入记录':`${sheet}导入记录`}><thead><tr><th>表 / 行 / 记录键</th><th>名称 / 引用 / 上下文</th><th>处理决定</th><th>来源备注 / 原值与采用值</th><th>操作</th></tr></thead><tbody>{rows.filter(r=>r.sheet===sheet).map(r=><tr key={`${r.sheet}:${r.row}`}><td>{r.sheet} / {r.row} / {r.values.record_key}<br/>{r.system_asset_number}</td><td>{text(r.values.site_name??r.values.customer_name??r.values.serial_number??r.values.material_number)}<br/>{text(r.values.customer_ref??r.values.material_ref)}{r.resolved_context!=null&&<pre>{JSON.stringify(r.resolved_context,null,2)}</pre>}</td><td>{r.values.decision==='NEW'?'确认新增':r.values.decision==='REFERENCE'?'引用已有':'待决定'}</td><td className="site-import-note">{text(r.values.source_note)}<details><summary>查看原值与采用值</summary>{Object.keys({...r.original_values,...r.values}).map(k=><p key={k}>{labels[k]??k}：原始 {text(r.original_values[k])} / 采用 {text(r.values[k])}</p>)}</details></td><td>{batch.cancel_reason?'只读':batch.state!=='PUBLISHED'?<button disabled={busy} onClick={()=>edit(r)}>核对 {r.sheet} 第{r.row}行</button>:r.sheet==='Sites'?<a href={`/assets/sites/${r.target_id}?product_line=${String(r.values.product_lines).includes('PV')?'PV':'ESS'}&return_to=${encodeURIComponent(importBatchHref(batch))}`}>查看现场</a>:r.sheet==='Assets'?<a href={`/assets/equipment/${r.target_id}?return_to=${encodeURIComponent(importBatchHref(batch))}`}>查看设备</a>:r.sheet==='Materials'?<a href={`#material-${r.row}`}>物料 {r.target_key}</a>:r.target_id}</td></tr>)}</tbody></table></div>{sheet==='Materials'&&batch.state==='PUBLISHED'&&rows.filter(r=>r.sheet==='Materials').map(r=><div id={`material-${r.row}`} key={r.row}><p>物料 {r.target_key} · {text(r.values.model)} · {text(r.values.asset_type)}</p><ImportSourcesPanel kind="materials" id={r.target_key!}/></div>)}</section>)}
       <div className="table-paging"><span>共 {batch.total_rows} 行 · 第 {page} 页</span><button disabled={busy||page<=1} onClick={()=>setPage(n=>n-1)}>上一页预览</button><button disabled={busy||page*20>=batch.total_rows} onClick={()=>setPage(n=>n+1)}>下一页预览</button></div>
       {batch.state==='VALIDATED'&&<div className="site-import-warnings">{batch.issues.filter(i=>i.severity==='WARNING').map(i=><label key={i.id}><input type="checkbox" disabled={busy} checked={ack.includes(i.id!)} aria-label={i.code==='site_name_difference'?`确认警告：采用现场编号 ${batch.rows.find(r=>r.sheet===i.sheet&&r.row===i.row)?.values.site_id}；${i.message}`:i.code==='duplicate_serial'?`确认警告：确认另一台物理设备；${i.message}`:`确认警告：${i.message}`} onChange={e=>setAck(a=>e.target.checked?[...new Set([...a,i.id!])]:a.filter(id=>id!==i.id))}/>{i.message}</label>)}<p className="import-note">已确认 {ack.length} / {batch.summary.warning_count} 项。其他页的警告也须逐项核对；修改资料会清除确认。</p></div>}
       {!canPublish&&<p className="import-note">{retainedRevision?'请先查询或重试未确认原修订。':editing?'请保存或取消当前核对。':batch.state==='STAGED'?'等待后台校验完成。':batch.summary.error_count?'请先修正阻断问题。':batch.state==='VALIDATED'?'请逐项确认当前警告后发布。':'当前批次不可发布。'}</p>}{editing&&<p className="import-note">请先保存或取消当前核对，再发布。</p>}{batch.state!=='PUBLISHED'&&<button disabled={!canPublish||busy} onClick={()=>void mutate('publish')}>{isSites?'发布客户与现场':'发布设备与相关主数据'}</button>}

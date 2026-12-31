@@ -62,14 +62,14 @@ async function response<T>(r:Response):Promise<T> {
 export async function readImport<T>(suffix:string,signal?:AbortSignal):Promise<T>{
   return response<T>(await fetch(importRoot+suffix,{cache:'no-store',credentials:'same-origin',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000)}));
 }
-export async function sendImport(action:'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH',key:string,payload:CreateInput|RevisionInput|ValidationInput|PublicationCommand,batch:string|null,csrf:string):Promise<MutationResult>{
+export async function sendImport(action:'CANCEL'|'CREATE'|'REVISE'|'VALIDATE'|'PUBLISH',key:string,payload:CreateInput|RevisionInput|ValidationInput|PublicationCommand,batch:string|null,csrf:string):Promise<MutationResult>{
   if(action==='PUBLISH'){
     await response<PublicationResult>(await fetch(importRoot+'/'+batch+'/publications',{
       method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(120000),
       headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':key},body:JSON.stringify(payload)}));
     return {operation:await readImport<Operation>('/operations/'+key),batch:await readImport<Batch>('/'+batch)};
   }
-  return response<MutationResult>(await fetch(importRoot+(action==='REVISE'?'/'+batch+'/revisions':action==='VALIDATE'?'/'+batch+'/validations':''),{
+  return response<MutationResult>(await fetch(importRoot+(action==='CANCEL'?'/'+batch+'/cancel':action==='REVISE'?'/'+batch+'/revisions':action==='VALIDATE'?'/'+batch+'/validations':''),{
     method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),
     headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':key},body:JSON.stringify(payload)}));
 }

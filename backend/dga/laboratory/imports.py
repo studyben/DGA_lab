@@ -25,6 +25,7 @@ def fail(code, status=422, **details):
 
 
 class ImportAction(StrEnum):
+    CANCEL = 'LAB_IMPORT_CANCELLED'
     CREATE = 'LAB_IMPORT_CREATED'
     FILE_RESERVED = 'LAB_IMPORT_FILE_RESERVED'
     FILE_RECEIVED = 'LAB_IMPORT_FILE_RECEIVED'
@@ -233,7 +234,7 @@ class LaboratoryImports:
         from datetime import date, timedelta
         if (filters or type(page) is not int or not 1 <= page <= 100000
                 or not isinstance(q, str) or len(q) > 200
-                or state not in (None, 'NOT_REQUESTED', 'QUEUED', 'RUNNING', 'COMPLETE', 'FAILED')
+                or state not in (None, 'NOT_REQUESTED', 'QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'CANCELLED')
                 or purpose not in (None, 'HISTORICAL', 'DAILY')):
             fail('invalid_import_input')
         try:
@@ -306,11 +307,40 @@ class LaboratoryImports:
         except (ValueError, TypeError, AttributeError):
             fail('invalid_import_input')
 
-    def _locked(self, c, batch_id):
+    def cancel(self,actor,batch_id,*,expected_revision,reason,idempotency_key):
+        batch_id=self._uuid(batch_id)
+        if (not isinstance(reason,str) or not 1<=len(reason.strip())<=1000 or chr(0) in reason
+                or type(expected_revision) is not int or expected_revision<0):
+            fail('invalid_import_input')
+        payload=dict(batch_id=str(batch_id),expected_revision=expected_revision,reason=reason)
+        with self.engine.begin() as c:
+            key,fingerprint,old=self._intent(c,actor,idempotency_key,'CANCEL',payload)
+            if old:
+                return old['result']
+            batch=self._locked(c,batch_id)
+            if batch['revision']!=expected_revision: fail('import_stale_revision',409)
+            if batch['business_state']=='COMPLETE': fail('import_already_published',409)
+            params=dict(id=batch_id,reason=reason.strip(),now=self.clock(),actor=actor.user_id)
+            c.execute(text("""UPDATE lab_import_batches SET cancelled_at=:now,cancelled_by=:actor,
+                cancel_reason=:reason,revision=revision+1,updated_at=:now,updated_by=:actor,
+                validation_state='CANCELLED' WHERE id=:id"""),params)
+            c.execute(text("""UPDATE lab_import_jobs SET state='SUPERSEDED',claim_token=NULL,
+                lease_expires_at=NULL,completed_at=:now WHERE batch_id=:id AND state IN ('QUEUED','RUNNING')"""),params)
+            c.execute(text("""UPDATE lab_import_operations SET state='REJECTED',lease_token=NULL,
+                lease_expires_at=NULL,error_code='import_cancelled',updated_at=:now,
+                result=jsonb_build_object('code','import_cancelled','status',409)
+                WHERE batch_id=:id AND action='RECEIVE' AND state IN ('PENDING','RETRYABLE')"""),params)
+            result=dict(outcome='CANCELLED',batch_id=str(batch_id),reason=params['reason'],applied_revision=expected_revision+1)
+            self._complete(c,actor,key,'CANCEL',payload,fingerprint,batch_id,result)
+            self.audit.append(c,actor,ImportAction.CANCEL,entity_id=batch_id,details=result)
+            return result
+
+    def _locked(self, c, batch_id, *, allow_cancelled=False):
         row = c.execute(text('SELECT * FROM lab_import_batches WHERE id=:id FOR UPDATE'),
                         {'id': self._uuid(batch_id)}).mappings().first()
         if row is None:
             fail('import_not_found', 404)
+        if row['cancelled_at'] and not allow_cancelled: fail('import_cancelled',409)
         return row
 
     @staticmethod
@@ -520,7 +550,7 @@ class LaboratoryImports:
         with self.engine.begin() as c:
             actor = self._authorize(c,actor)
             catalog = self.configuration.import_catalog(actor,connection=c)
-            self._locked(c,batch_id)
+            self._locked(c,batch_id,allow_cancelled=True)
             active = {t['code'] for t in catalog['types'] if t['is_active']}
             return [{key:m[key] for key in ('id','test_type','display_name','version_label','fields')}
                     for m in catalog['methods'] if m['test_type'] in active and m['is_active']

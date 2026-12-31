@@ -131,6 +131,10 @@ class ValidationInput(ImportInput):
     expected_revision: int = Field(strict=True, ge=0)
 
 
+class CancelImport(ValidationInput):
+    reason: str = Field(min_length=1,max_length=1000)
+
+
 class PublicationPreviewInput(ImportInput):
     change_reason: str = Field(default='', max_length=1000)
     link_barcode: str = Field(default='', max_length=100)

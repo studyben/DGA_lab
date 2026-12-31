@@ -15,10 +15,10 @@ export type OriginalFile={id:string;batch_id:string;role:FileRole;state:'PENDING
 export type Binding={source_lab_key:string;source_lab_id:string;display_name:string;source_kind:SourceLab['source_kind'];
   reason:string;confirmed_by:string;confirmed_at:string};
 export type Batch={progress?:{created:number;referenced:number;skipped:number;open:number;finalized:number;pending:number};id:string;format_version:1;input_format:InputFormat;purpose:Purpose;source_timezone:string|null;
-  source_timezone_confirmed:boolean;revision:number;business_state:'STAGED'|'PARTIAL'|'COMPLETE';validation_state:string;
+  source_timezone_confirmed:boolean;revision:number;cancel_reason?:string;business_state:'STAGED'|'PARTIAL'|'COMPLETE';validation_state:string;
   manifest_state?:'EMPTY'|'PARTIAL'|'COMPLETE';source_labs?:Binding[];active_files?:Pick<OriginalFile,'id'|'role'|'filename'|'byte_size'|'sha256'>[];
   created_at:string;updated_at:string;created_by:string;current_job?:ValidationJob|null;validation_current?:boolean;stale?:boolean;summary?:ValidationSummary};
-export type Operation={state:'PENDING'|'RETRYABLE'|'COMPLETED'|'REJECTED';action:'CREATE'|'RECEIVE'|'REVISE'|'VALIDATE'|'PUBLISH';
+export type Operation={state:'PENDING'|'RETRYABLE'|'COMPLETED'|'REJECTED';action:'CANCEL'|'CREATE'|'RECEIVE'|'REVISE'|'VALIDATE'|'PUBLISH';
   batch_id:string|null;result:{outcome?:string;batch_id?:string;file_id?:string;job_id?:string;applied_revision?:number;
     code?:string;status?:number;details?:unknown;target?:PublicationTarget;items?:PublicationItem[]}|null;error_code:string|null};
 export type Page<T>={items:T[];total:number;page:number;page_size:number};

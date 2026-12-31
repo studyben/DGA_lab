@@ -12,7 +12,7 @@ from dga.shared.auth.public import require_permission
 from .import_pdf import MAX_PDF_BYTES
 from .errors import LaboratoryError
 from .imports import fail
-from .import_contracts import MAX_FILE_BYTES, MAX_REQUEST_BYTES, CreateImport, ReviseImport, ValidationInput, PublicationPreviewInput, PublishImport
+from .import_contracts import MAX_FILE_BYTES, MAX_REQUEST_BYTES, CancelImport, CreateImport, ReviseImport, ValidationInput, PublicationPreviewInput, PublishImport
 
 
 def import_router(imports, actor_dependency, mutation_actor):
@@ -91,6 +91,11 @@ def import_router(imports, actor_dependency, mutation_actor):
             return body
         value = await run_in_threadpool(call, imports.create, actor, idempotency_key=str(key), writing=True, **body)
         return JSONResponse(value,status_code=201,headers={'Cache-Control':'no-store'})
+
+    @router.post('/{batch_id}/cancel')
+    def cancel(batch_id: UUID, body: CancelImport, key: UUID=Header(alias='Idempotency-Key'), actor=Depends(mutation_actor)):
+        call(imports.cancel, actor, batch_id, idempotency_key=str(key), writing=True, **body.model_dump())
+        return dict(operation=call(imports.operation, actor, str(key)),batch=call(imports.get, actor, batch_id))
 
     @router.post('/{batch_id}/publication-preview')
     async def publication_preview(batch_id: UUID, request: Request, actor=Depends(mutation_actor)):

@@ -127,6 +127,7 @@ function evidenceText(value:unknown):string{
   return typeof value==='object'?JSON.stringify(value,null,2):String(value);
 }
 function validationLabel(batch:Batch){
+  if(batch.cancel_reason)return '已取消剩余资料';
   if(batch.validation_state==='QUEUED')return '校验已排队';
   if(batch.validation_state==='RUNNING')return '正在校验';
   if(batch.validation_state==='FAILED')return '校验未完成，可重新校验';
@@ -410,6 +411,7 @@ export function ImportPage(){
     }catch(e){if(mounted.current&&version===detailRequest.current)setError(text(e));}
     finally{if(mounted.current&&version===detailRequest.current)setLoading(false);}
   },[]);
+  useEffect(()=>setStopReason(''),[batch?.id]);
   useEffect(()=>setChosen([]),[batch?.id,batch?.revision,batch?.current_job?.id]);
   const finish=useCallback(async(op:Operation,owner:symbol)=>{
     if(!mounted.current||flight.current!==owner)return;
@@ -418,7 +420,7 @@ export function ImportPage(){
       if(op.action==='PUBLISH')setChosen([]);
       if(retained.current?.action==='REVISE'&&retained.current.payload.changes?.length)setEditing(null);
       forgetIntent(actor);remember(null);
-      setMessage(op.action==='PUBLISH'?'正式导入已确认完成，请在结果中打开油样。':op.action==='VALIDATE'?'校验请求已确认排队。当次操作结果保持 QUEUED；当前任务进度见下方。':op.action==='RECEIVE'?'原件已确认保存。收件结果与当前批次版本分别显示。':'请求已确认保存。');
+      setMessage(op.action==='CANCEL'?'已停止剩余导入，保留已成功的油样和全部原件。':op.action==='PUBLISH'?'正式导入已确认完成，请在结果中打开油样。':op.action==='VALIDATE'?'校验请求已确认排队。当次操作结果保持 QUEUED；当前任务进度见下方。':op.action==='RECEIVE'?'原件已确认保存。收件结果与当前批次版本分别显示。':'请求已确认保存。');
       if(op.result?.batch_id)await open(op.result.batch_id);
       if(flight.current===owner)await refreshList();
     }else if(op.state==='REJECTED')setError('原请求已明确拒绝：'+(['RECEIVE','PUBLISH'].includes(op.action)?new ImportError(op.result?.code??'',op.result?.status??422).message:op.result?.code??'请核对资料')+'。保留原输入；可加载最新批次后准备新的核对。');
@@ -613,6 +615,14 @@ export function ImportPage(){
     });
   }
 
+  const [stopReason,setStopReason]=useState('');
+  async function stopBatch(){
+    if(!batch||retained.current||storageBlocked||!stopReason.trim())return;
+    await owned(async owner=>{
+      try{await run(prepareIntent({action:'CANCEL',batch_id:batch.id,payload:{expected_revision:batch.revision,reason:stopReason.trim()}}),owner);}
+      catch(e){if(flight.current===owner)setError(text(e));}
+    });
+  }
   async function publishSelected(payload:PublicationCommand){
     if(!batch||retained.current||storageBlocked)return;
     await owned(async owner=>{
@@ -633,7 +643,7 @@ export function ImportPage(){
     {error&&<p className="lab-import-alert" role="alert">{error}</p>}
     {message&&<p className="lab-import-status" role="status">{message}</p>}
     {intent&&<section className="panel lab-import-recovery" aria-label="未确认操作">
-      <h2>恢复原请求</h2><p>类型：{intent.action==='CREATE'?'创建批次':intent.action==='RECEIVE'?'保存原件':intent.action==='VALIDATE'?'校验资料':intent.action==='PUBLISH'?'发布完整油样':'保存核对'}。保留原 key 和原请求，不会自动重复创建。</p>
+      <h2>恢复原请求</h2><p>类型：{intent.action==='CANCEL'?'取消剩余导入':intent.action==='CREATE'?'创建批次':intent.action==='RECEIVE'?'保存原件':intent.action==='VALIDATE'?'校验资料':intent.action==='PUBLISH'?'发布完整油样':'保存核对'}。保留原 key 和原请求，不会自动重复创建。</p>
       {intent.action==='RECEIVE'&&<p>请重新选择：{intent.payload.filename} · {intent.payload.byte_size} 字节 · SHA256 <code>{intent.payload.sha256}</code></p>}
       <button disabled={busy} onClick={()=>void recover(intent)}>查询未确认操作</button>
       <button disabled={busy||operation?.state==='REJECTED'} onClick={()=>void retry(intent)}>原样重试请求</button>
@@ -657,10 +667,16 @@ export function ImportPage(){
     </section>}
     {loading&&<p role="status">正在读取暂存批次…</p>}
     {batch&&<section className="panel" aria-label="当前暂存批次"><h2>当前暂存批次</h2>
+      {batch.cancel_reason?<p role="status">已取消剩余导入 · {batch.cancel_reason}。已发布油样和原件保留。</p>:batch.business_state!=='COMPLETE'&&<details><summary>取消剩余导入</summary>
+        <p>停止本批尚未提交的资料，保留原件和已发布油样，不撤回定稿。本操作不可撤销。</p>
+        <label>取消原因<input maxLength={1000} value={stopReason} disabled={locked} onChange={e=>setStopReason(e.target.value)}/></label>
+        <button disabled={locked||!!editing||!stopReason.trim()} onClick={()=>void stopBatch()}>确认取消剩余导入</button>
+      </details>}
       <dl className="lab-import-facts"><div><dt>批次 ID</dt><dd><code>{batch.id}</code></dd></div><div><dt>当前版本</dt><dd>{batch.revision}</dd></div><div><dt>用途与格式</dt><dd>{purposeLabel[batch.purpose]} · {batch.input_format}</dd></div><div><dt>原件清单</dt><dd>{batch.manifest_state==='COMPLETE'?'当前采用的原件已齐备（仅指数据表，PDF 见校验结果）':batch.manifest_state==='PARTIAL'?'当前采用的原件尚缺一份':'尚无已确认采用的原件'} · {{STAGED:'尚未发布',PARTIAL:'已部分发布',COMPLETE:'已全部发布'}[batch.business_state]}</dd></div><div><dt>来源时区</dt><dd>{batch.source_timezone??'未提供'} · {batch.source_timezone_confirmed?'已核实':'未核实'}</dd></div></dl>
       <button disabled={busy||loading} onClick={()=>void open(batch.id,filePage,revisionPage)}>刷新当前批次</button>
       <button disabled={locked} onClick={()=>{if(editingRef.current&&Object.keys(changedValues(editingRef.current)).length){setError('请先保存或明确关闭本行核对。');return;}setEditing(null);detailRequest.current++;setBatch(null);setBatchId('');setSelected({});setDecisions([]);setReviewDecisions([]);setReviewReason('');const u=new URL(location.href);u.searchParams.delete('batch');window.history.replaceState(null,'',u);}}>准备另一批次</button>
       <section aria-label="当前采用的原件"><h3>当前采用的原件</h3>{batch.active_files?.length?<ul>{batch.active_files.map(f=><li key={f.id}>{labels[f.role]}：{f.filename} · {f.byte_size} 字节 · 已确认保存</li>)}</ul>:<p>尚未选择已确认的原件。</p>}</section>
+      {!batch.cancel_reason&&<>
       <div className="lab-import-upload">{roles.map(role=><fieldset key={role} disabled={busy||(!!intent&&!(intent.action==='RECEIVE'&&intent.payload.role===role))}>
         <legend>{labels[role]}原件</legend><label>选择{labels[role]}原件<input type="file" accept={role==='WORKBOOK'?'.xlsx':'.csv'} onChange={e=>setSelected(old=>({...old,[role]:e.target.files?.[0]}))}/></label>
         <button disabled={locked||!selected[role]} onClick={()=>void upload(role)}>保存{labels[role]}原件</button>
@@ -685,8 +701,9 @@ export function ImportPage(){
         <button disabled={locked} onClick={()=>void revise()}>保存元数据与来源核对</button>
       </details>
       <label>本次核对原因（修改元数据或选用其他原件时必填）<textarea aria-label="本次核对原因" value={reviewReason} onChange={e=>setReviewReason(e.target.value)} rows={2} disabled={locked}/><small>{[...reviewReason].length}/1000 字符</small></label>
+      </>}
       <section aria-label="保留的原件历史"><h3>保留的原件历史</h3><p>未确认或未采用的历史原件单独保留，不替换当前原件；其他上传者的私有恢复请求不可访问。</p>
-        {files&&<><table><thead><tr><th>原件与角色</th><th>状态</th><th>长度与 SHA256</th><th>保留时间</th><th>操作</th></tr></thead><tbody>{files.items.map(f=><tr key={f.id} className={f.active?'lab-import-active':''}><td>{f.filename}<small>{labels[f.role]}</small></td><td>{receiptState[f.state]}<strong>{f.active?' · 当前采用':' · 历史记录'}</strong></td><td>{f.byte_size} 字节<code>{f.sha256}</code></td><td>{time(f.reserved_at)}</td><td>{f.state==='RECEIVED'?<><a href={importRoot+'/'+batch.id+'/files/'+f.id+'/original'}>下载原件：{f.filename}</a>{!f.active&&<button disabled={locked} onClick={()=>void revise({[f.role]:f.id})}>改用此{labels[f.role]}原件</button>}</>:<span>尚无已确认的可下载原件</span>}</td></tr>)}</tbody></table><Pager page={filePage} total={files.total} label="原件" onPage={p=>void open(batch.id,p,revisionPage)}/></>}
+        {files&&<><table><thead><tr><th>原件与角色</th><th>状态</th><th>长度与 SHA256</th><th>保留时间</th><th>操作</th></tr></thead><tbody>{files.items.map(f=><tr key={f.id} className={f.active?'lab-import-active':''}><td>{f.filename}<small>{labels[f.role]}</small></td><td>{receiptState[f.state]}<strong>{f.active?' · 当前采用':' · 历史记录'}</strong></td><td>{f.byte_size} 字节<code>{f.sha256}</code></td><td>{time(f.reserved_at)}</td><td>{f.state==='RECEIVED'?<><a href={importRoot+'/'+batch.id+'/files/'+f.id+'/original'}>下载原件：{f.filename}</a>{!batch.cancel_reason&&!f.active&&<button disabled={locked} onClick={()=>void revise({[f.role]:f.id})}>改用此{labels[f.role]}原件</button>}</>:<span>尚无已确认的可下载原件</span>}</td></tr>)}</tbody></table><Pager page={filePage} total={files.total} label="原件" onPage={p=>void open(batch.id,p,revisionPage)}/></>}
       </section>
       <section aria-label="暂存修订历史"><h3>暂存修订历史</h3>{history&&<><table><thead><tr><th>版本</th><th>核对者与时间</th><th>原因</th></tr></thead><tbody>{history.items.map(r=><tr key={r.id}><td>{r.revision}</td><td>{r.display_name}<small>{time(r.occurred_at)}</small></td><td>{r.reason}<details><summary>查看此修订的前后资料</summary><p>{r.change_kind==='ROW'?r.sheet+' 第'+r.row_number+'行':'批次资料'} · 事件 <code>{r.event_id??r.id}</code></p>{r.change_kind==='ROW'?<RowRevision before={r.before_value} after={r.after_value}/>:<><p>本次行核对：{r.row_change_count??0} 行，逐行内容分页显示。</p><h4>修订前</h4><RevisionSnapshot value={r.before_value}/><h4>修订后</h4><RevisionSnapshot value={r.after_value}/></>}</details></td></tr>)}</tbody></table>{history.total===0&&<p>暂无修订。</p>}<Pager page={revisionPage} total={history.total} label="修订" onPage={p=>void open(batch.id,filePage,p)}/></>}</section>
     </section>}

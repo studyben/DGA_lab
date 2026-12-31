@@ -87,7 +87,9 @@ def test_abandoned_private_a_receipt_never_blocks_or_replaces_b_validation(datab
             if self.block:
                 self.block=False;self.entered.set()
                 assert self.release.wait(15)
-            self.reads.append(data)
+            from threading import current_thread
+            if current_thread().name!='MainThread':
+                self.reads.append(data)
             return data
     files=BoundaryFiles()
     now=[datetime(2026,11,1,tzinfo=timezone.utc)]
@@ -227,6 +229,7 @@ def test_requester_revocation_prevents_current_validation_and_other_writer_can_r
     login=identity.login('requester-a',INITIAL_PASSWORD)
     a=identity.change_password(login.token,INITIAL_PASSWORD,CHANGED_PASSWORD).actor
     receive(imports,b,batch,[sample],[test])
+    files.reads=0  # Count worker reads separately from receipt integrity checks.
     key=str(uuid4())
     imports.validate(a,batch['id'],idempotency_key=key,expected_revision=2)
     def revoke(): identity.change_roles(b,user_id,add=['field_engineer'],remove=['analyst'],expected_revision=0)
